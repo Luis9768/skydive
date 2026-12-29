@@ -38,3 +38,39 @@ def test_voice_instructions_teach_tab_switching() -> None:
 
     for text in (VOICE_SILENT_INSTRUCTION, VOICE_SPOKEN_INSTRUCTION):
         assert '"guia do lado"' in text and '["ctrl", "tab"]' in text and '["ctrl", "shift", "tab"]' in text
+
+
+def test_windows_folders_open_in_explorer_not_similar_apps() -> None:
+    from src.app_launcher import known_folder_target, open_app_or_url_locally
+
+    assert known_folder_target("Documentos") == "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
+    assert known_folder_target("documentos no explorador de arquivos") == "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
+    assert known_folder_target("pasta de downloads") == "{374DE290-123F-4565-9164-39C4925E467B}"
+    assert known_folder_target("Explorador de Arquivos") == ""
+    assert known_folder_target("Reference Documentation") is None
+    assert known_folder_target("Chrome") is None
+    with patch("src.app_launcher.platform.system", return_value="Windows"), \
+         patch("src.app_launcher._known_folder_path", return_value="C:\\"), \
+         patch("src.app_launcher.subprocess.Popen") as popen, \
+         patch("src.app_launcher._scan_shortcuts") as scan:
+        msg = open_app_or_url_locally("Documentos")
+    assert popen.call_args[0][0] == ["explorer.exe", "C:\\"] and "Documentos" in msg
+    scan.assert_not_called()  # never even looks at shortcuts like "Reference Documentation"
+
+
+def test_fuzzy_shortcut_guess_is_not_memorized() -> None:
+    from pathlib import Path
+
+    from src import app_launcher
+
+    shortcuts = [("Reference Documentation", app_launcher.normalize_app_name("Reference Documentation"), Path("C:/x.url"))]
+    with patch("src.app_launcher.platform.system", return_value="Windows"), \
+         patch("src.app_launcher.known_folder_target", return_value=None), \
+         patch("src.app_launcher.find_app_window", return_value=None), \
+         patch("src.app_launcher._memory", return_value=None), \
+         patch("src.app_launcher._scan_shortcuts", return_value=shortcuts), \
+         patch("src.app_launcher.os.startfile", create=True), \
+         patch("src.app_launcher._remember") as remember:
+        msg = app_launcher.open_app_or_url_locally("Documentacao")
+    remember.assert_not_called()
+    assert "parecido" in msg

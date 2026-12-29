@@ -363,6 +363,120 @@ def _find_windows_app_path(exe_query: str) -> Optional[str]:
     return None
 
 
+# ----------------------------------------------------------------------------- Windows folders
+# Spoken folder name -> Known Folder ID (follows OneDrive/redirected folders) or a shell: target.
+_KNOWN_FOLDERS: dict[str, str] = {
+    "documentos": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "download": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "transferencias": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "baixados": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "area de trabalho": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "imagens": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "fotos": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "musicas": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "musica": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+    "video": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+    "este computador": "shell:MyComputerFolder",
+    "meu computador": "shell:MyComputerFolder",
+    "este pc": "shell:MyComputerFolder",
+    "computador": "shell:MyComputerFolder",
+    "lixeira": "shell:RecycleBinFolder",
+    "explorador": "",
+    "explorador de arquivos": "",
+    "gerenciador de arquivos": "",
+    "file explorer": "",
+    "explorer": "",
+    "windows explorer": "",
+}
+_FOLDER_LABELS = {
+    "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}": "Documentos",
+    "{374DE290-123F-4565-9164-39C4925E467B}": "Downloads",
+    "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}": "Área de Trabalho",
+    "{33E28130-4E1E-4676-835A-98395C3BC3BB}": "Imagens",
+    "{4BD8D571-6D19-48D3-BE97-422220080E43}": "Músicas",
+    "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}": "Vídeos",
+    "shell:MyComputerFolder": "Este Computador",
+    "shell:RecycleBinFolder": "Lixeira",
+    "": "Explorador de Arquivos",
+}
+# filler words in "abre a pasta documentos no explorador de arquivos"
+_FOLDER_FILLER = {
+    "abre", "abrir", "abra", "vai", "ir", "entra", "entrar", "em", "no", "na", "nos", "nas", "o", "a", "os",
+    "as", "pasta", "pastas", "meus", "minhas", "meu", "minha", "do", "da", "de", "pra", "para", "pro",
+}
+
+
+def _deaccent(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).lower()
+
+
+def known_folder_target(spoken: str) -> Optional[str]:
+    """'Documentos', 'pasta de downloads no explorador' -> folder ID/shell target; None if not a folder."""
+    words = re.split(r"[^a-z0-9]+", _deaccent(spoken))
+    words = [w for w in words if w]
+    if not words:
+        return None
+    phrase = " ".join(words)
+    if phrase in _KNOWN_FOLDERS:
+        return _KNOWN_FOLDERS[phrase]
+    # drop "no explorador (de arquivos)" when a folder is also named, then filler words
+    core = re.sub(r"\b(no|na|pelo|pela)? ?(explorador|gerenciador)( de arquivos)?\b", " ", phrase)
+    core = " ".join(w for w in core.split() if w not in _FOLDER_FILLER)
+    if core in _KNOWN_FOLDERS:
+        return _KNOWN_FOLDERS[core]
+    if not core and re.search(r"\b(explorador|gerenciador)\b", phrase):
+        return ""
+    return None
+
+
+def _known_folder_path(folder_id: str) -> Optional[str]:
+    """Real path of a Known Folder (SHGetKnownFolderPath), e.g. a OneDrive-redirected Documents."""
+    import ctypes
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+    h = folder_id.strip("{}").replace("-", "")
+    guid = GUID(int(h[0:8], 16), int(h[8:12], 16), int(h[12:16], 16), (ctypes.c_ubyte * 8)(*bytes.fromhex(h[16:])))
+    out = ctypes.c_wchar_p()
+    try:
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
+            return None
+        return out.value
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(out)
+
+
+def open_known_folder(target: str) -> str:
+    """Open a Windows folder in File Explorer ('' = Explorer home)."""
+    label = _FOLDER_LABELS.get(target, target)
+    if target.startswith("{"):
+        path = _known_folder_path(target)
+        if not path or not os.path.isdir(path):
+            raise FileNotFoundError(f"Pasta {label} não encontrada.")
+        args = ["explorer.exe", path]
+    elif target:
+        args = ["explorer.exe", target]
+    else:
+        args = ["explorer.exe"]
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f"Pasta aberta no Explorador de Arquivos: {label}"
+
+
+def _confident(query_norm: str, matched_norm: str) -> bool:
+    """Exact or containment match: safe to remember as an alias (a fuzzy guess is not)."""
+    return bool(query_norm) and (
+        matched_norm == query_norm or query_norm in matched_norm or (len(matched_norm) >= 4 and matched_norm in query_norm)
+    )
+
+
 def _memory() -> Optional[EpisodicMemory]:
     try:
         return EpisodicMemory()
@@ -448,6 +562,20 @@ def open_app_or_url_locally(target: str) -> str:
         with actuation(8.0):  # typing into the browser needs the mouse/keyboard lock
             return browser_navigate(cleaned, new_tab=True)
 
+    if platform.system() == "Windows":
+        folder = known_folder_target(cleaned)
+        if folder:  # a named folder: always opens that folder
+            return open_known_folder(folder)
+        if folder == "":  # just "Explorador": reuse an open Explorer window if there is one
+            explorer_win = find_window("explorer.exe")
+            if explorer_win is not None:
+                from src.executor import actuation
+
+                with actuation(8.0):
+                    if activate_window(explorer_win):
+                        return f"Janela focada: '{explorer_win.title}'."
+            return open_known_folder("")
+
     existing_win = find_app_window(cleaned)
     if existing_win is not None:
         from src.executor import actuation  # lazy: executor imports this module lazily too
@@ -482,10 +610,12 @@ def open_app_or_url_locally(target: str) -> str:
             query_norm, [(n, norm, p) for n, norm, p in shortcuts], raw_query=aliased
         )
         if match is not None:
-            name, _, path_obj = match
+            name, match_norm, path_obj = match
             os.startfile(str(path_obj))  # type: ignore[attr-defined]
-            _remember(cleaned, name, str(path_obj), "shortcut")
-            return f"Aberto pelo atalho: {name}"
+            if _confident(query_norm, match_norm):  # never memorize a fuzzy guess
+                _remember(cleaned, name, str(path_obj), "shortcut")
+                return f"Aberto pelo atalho: {name}"
+            return f"Aberto pelo atalho: {name} (nome só parecido com '{cleaned}', não exato)"
 
         app_path = _find_windows_app_path(aliased) or shutil.which(aliased)
         if app_path:
@@ -498,10 +628,12 @@ def open_app_or_url_locally(target: str) -> str:
             query_norm, [(n, norm, aid) for n, norm, aid in start_apps], raw_query=aliased
         )
         if uwp_match is not None:
-            name, _, app_id = uwp_match
+            name, match_norm, app_id = uwp_match
             _launch("uwp", str(app_id))
-            _remember(cleaned, name, str(app_id), "uwp")
-            return f"Aplicativo aberto: {name}"
+            if _confident(query_norm, match_norm):
+                _remember(cleaned, name, str(app_id), "uwp")
+                return f"Aplicativo aberto: {name}"
+            return f"Aplicativo aberto: {name} (nome só parecido com '{cleaned}', não exato)"
 
     else:
         exe = shutil.which(aliased)
