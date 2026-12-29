@@ -27,6 +27,9 @@ from src.status_overlay import StatusIndicator
 from src.screen import ScreenFrame, capture_primary_screen, compute_frame_diff
 from src.system_control import change_volume, set_mute, set_volume
 from src.window import get_active_window_title
+from src.chrome_profiles import describe as describe_chrome_profiles
+from src.chrome_profiles import list_profiles as list_chrome_profiles
+from src.chrome_profiles import open_profile as open_chrome_profile
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -49,7 +52,7 @@ ORPHAN_GRACE_SECONDS = 5.0
 # kept below their 10s asyncio timeout so a reported failure can never fire late.
 FAST_LOCK_TIMEOUT_SECONDS = 8.0
 
-FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_volume"}
+FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile"}
 VISUAL_TOOLS = {"execute_computer_task"}
 CONTROL_TOOLS = {"stop_current_task", "confirm_pending_action"}
 
@@ -67,7 +70,8 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título).
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
-   - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar no perfil "Pessoal", clicar em um link na página, preencher campos sem atalho).
+   - `open_chrome_profile`: entrar/abrir/trocar para um perfil do Google Chrome (direto, sem tela de escolha).
+   - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar em um link na página, preencher campos sem atalho).
    - `stop_current_task`: interrompe imediatamente qualquer tarefa visual em andamento.
 
 ### Guias/abas do navegador ("guia" e "aba" são a mesma coisa) = `quick_action` hotkey, NUNCA execute_computer_task
@@ -79,6 +83,18 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
 - "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
 - Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
 - O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
+
+### Perfis do Google Chrome = `open_chrome_profile`
+- "entra no perfil X", "abre o Chrome do X", "Chrome da empresa com a letra A", "troca pro perfil X"
+  → `open_chrome_profile` com `profile` = nome da lista de perfis abaixo que corresponde ao pedido.
+  Abre direto, sem a tela de escolher perfil. NUNCA use open_app_or_url("Chrome") + execute_computer_task
+  para escolher perfil.
+- Vários perfis podem ter o mesmo nome (ex: três "empresa.com"): diferencie pelo DONO ("Ana
+  (empresa.com)"). "letra A" = o dono cujo nome começa com A.
+- O reconhecimento de voz erra nomes: escolha o perfil mais parecido da lista (ex: "Márcia" ≈ "Marcio").
+- "abre o Gmail no perfil do X" = `open_chrome_profile` com `url`.
+- Se o resultado disser que não achou, ele traz a lista certa: tente de novo com um nome dela.
+- Só "abre o Chrome" sem perfil = `open_app_or_url` normal.
 
 ### Várias janelas do mesmo programa (ex: dois Chrome, um por perfil)
 - "vai pro Chrome do X", "vai pro outro Chrome", "Chrome da esquerda/direita" = `quick_action`
@@ -116,6 +132,18 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
 - "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
 - Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
 - O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
+
+### Perfis do Google Chrome = `open_chrome_profile`
+- "entra no perfil X", "abre o Chrome do X", "Chrome da empresa com a letra A", "troca pro perfil X"
+  → `open_chrome_profile` com `profile` = nome da lista de perfis abaixo que corresponde ao pedido.
+  Abre direto, sem a tela de escolher perfil. NUNCA use open_app_or_url("Chrome") + execute_computer_task
+  para escolher perfil.
+- Vários perfis podem ter o mesmo nome (ex: três "empresa.com"): diferencie pelo DONO ("Ana
+  (empresa.com)"). "letra A" = o dono cujo nome começa com A.
+- O reconhecimento de voz erra nomes: escolha o perfil mais parecido da lista (ex: "Márcia" ≈ "Marcio").
+- "abre o Gmail no perfil do X" = `open_chrome_profile` com `url`.
+- Se o resultado disser que não achou, ele traz a lista certa: tente de novo com um nome dela.
+- Só "abre o Chrome" sem perfil = `open_app_or_url` normal.
 
 ### Várias janelas do mesmo programa (ex: dois Chrome, um por perfil)
 - "vai pro Chrome do X", "vai pro outro Chrome", "Chrome da esquerda/direita" = `quick_action`
@@ -231,6 +259,32 @@ def _build_tools() -> list[types.Tool]:
                                 description="True para mudo, False para reativar o som.",
                             ),
                         },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="open_chrome_profile",
+                    description=(
+                        "Abre DIRETO um perfil do Google Chrome (ou traz a janela dele para frente se já estiver "
+                        "aberta), sem a tela de escolher perfil e sem visão. Use sempre que o usuário falar em "
+                        "perfil/conta do Chrome ('entra no perfil da Ana', 'abre o Chrome do Pedro', "
+                        "'Chrome da empresa com a letra A'). Pode abrir um site já nesse perfil."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "profile": types.Schema(
+                                type=types.Type.STRING,
+                                description=(
+                                    "Perfil com as palavras do usuário ou o nome exato da lista de perfis "
+                                    "(dono da conta, nome do perfil, empresa, letra inicial)."
+                                ),
+                            ),
+                            "url": types.Schema(
+                                type=types.Type.STRING,
+                                description="Opcional: site para abrir nesse perfil (ex: 'https://mail.google.com').",
+                            ),
+                        },
+                        required=["profile"],
                     ),
                 ),
                 types.FunctionDeclaration(
@@ -463,6 +517,8 @@ def _status_text(fn_call: types.FunctionCall) -> str:
         return f"abrindo {a.get('target', '')}".strip()
     if name == "system_volume":
         return "ajustando o volume"
+    if name == "open_chrome_profile":
+        return f"abrindo o perfil {a.get('profile', '')}".strip()
     if name == "quick_action":
         act = str(a.get("action", ""))
         if a.get("keys"):
@@ -481,7 +537,7 @@ def _status_text(fn_call: types.FunctionCall) -> str:
 
 def _tool_detail(fn_call: types.FunctionCall) -> str:
     args = dict(fn_call.args or {})
-    for key in ("goal", "target", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
+    for key in ("goal", "target", "profile", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
         if key in args:
             return f"{key}={args[key]}"
     return ""
@@ -626,6 +682,17 @@ class VoiceAssistant:
         return types.FunctionResponseScheduling.SILENT
 
     @staticmethod
+    def _chrome_profiles_block() -> str:
+        """Chrome profiles on this PC (names and account owners only, never e-mails)."""
+        try:
+            profiles = list_chrome_profiles()
+        except Exception:
+            return ""
+        if not profiles:
+            return ""
+        return "\n### Perfis do Chrome neste computador (use o nome entre aspas)\n" + describe_chrome_profiles(profiles) + "\n"
+
+    @staticmethod
     def _known_facts_block(limit: int = 12) -> str:
         """Facts learned about this PC by past tasks (bounded, so the prompt stays small)."""
         try:
@@ -639,6 +706,7 @@ class VoiceAssistant:
     def _build_config(self) -> types.LiveConnectConfig:
         instruction = VOICE_SPOKEN_INSTRUCTION if self.speak_replies else VOICE_SILENT_INSTRUCTION
         instruction += self._known_facts_block()
+        instruction += self._chrome_profiles_block()
         if self.stream_screen:
             instruction += SCREEN_STREAM_INSTRUCTION
         return types.LiveConnectConfig(
@@ -825,6 +893,21 @@ class VoiceAssistant:
                 return {"ok": True, "status": msg, "summary": msg}
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
+
+        if fn_call.name == "open_chrome_profile":
+            query = str(args.get("profile", "")).strip()
+            url = str(args.get("url") or "").strip() or None
+            console.print(f"\n[bold green]Perfil do Chrome:[/bold green] {escape(query)}" + (f" → {escape(url)}" if url else ""))
+            try:
+                def _open_locked() -> tuple[bool, str]:
+                    with actuation(FAST_LOCK_TIMEOUT_SECONDS):
+                        return open_chrome_profile(query, url)
+
+                ok, msg = await asyncio.wait_for(asyncio.to_thread(_open_locked), timeout=10.0)
+            except Exception as exc:
+                return {"ok": False, "summary": str(exc) or type(exc).__name__}
+            console.print(f"[{'green' if ok else 'yellow'}]{escape(msg)}[/]")
+            return {"ok": ok, "status": msg, "summary": msg}
 
         if fn_call.name == "open_app_or_url":
             target = str(args.get("target", "")).strip()
