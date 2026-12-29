@@ -367,6 +367,30 @@ def run_overlay(parent_pid: Optional[int] = None) -> None:
         dx, dy = pt.x - (r.left + ORB_CX), pt.y - (r.top + ORB_CY)
         set_click_through(dx * dx + dy * dy > GRAB_R * GRAB_R)
 
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    last_top_check = [0.0]
+
+    def keep_on_top(now: float) -> None:
+        """Windows sometimes demotes a topmost window (Win+D, some app switches): put it back.
+
+        Only when a normal (non-topmost) window ended up above the orb, so other
+        always-on-top apps are left alone. Never activates the orb.
+        """
+        if now - last_top_check[0] < 1.0 or st["moving"]:
+            return
+        last_top_check[0] = now
+        h = user32.GetWindow(hwnd_box[0], 3)  # GW_HWNDPREV: walk up the z-order
+        for _ in range(500):
+            if not h:
+                return
+            if user32.IsWindowVisible(h) and not (user32.GetWindowLongW(h, -20) & 0x8):
+                user32.SetWindowPos(hwnd_box[0], wintypes.HWND(-1), 0, 0, 0, 0,
+                                    0x0001 | 0x0002 | 0x0010 | 0x0200)  # NOSIZE|NOMOVE|NOACTIVATE|NOOWNERZORDER
+                return
+            h = user32.GetWindow(h, 3)
+
     def tick() -> None:
         if parent_gone():
             user32.DestroyWindow(hwnd_box[0])
@@ -386,6 +410,7 @@ def run_overlay(parent_pid: Optional[int] = None) -> None:
             set_state(s_, d_)
         st["level"] = float(st["level"]) * 0.86  # type: ignore[arg-type]
         pill_step(now)
+        keep_on_top(now)
         update_hit_area()
         push(frame(now))
 
