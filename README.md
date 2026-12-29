@@ -23,8 +23,8 @@ O agente captura a tela principal **e lê a estrutura da janela ativa (Windows U
 - `src/voice.py`: Modo de voz em tempo real focado em ações (`--voice`, silencioso por padrão; use `--speak` se quiser respostas faladas), com fila sequencial FIFO, compressão de contexto e retomada de sessão.
 - `src/telemetry.py`: Registro local (SQLite `.skydive_metrics.db`) de cada chamada ao Gemini (tokens por tipo, tempo, erro, custo estimado), de cada comando de voz e de cada tarefa. Preços editáveis em `pricing.json`.
 - `src/dashboard.py` + `src/dashboard.html`: Painel local em http://127.0.0.1:8765 (só no seu PC) com tokens, custo estimado, tempo de resposta, erros, modelos e tarefas; atualiza a cada 10 s. Abra com `Abrir_Painel_Skydive.bat` ou o atalho "Skydive Painel".
-- `src/status_overlay.py`: Indicador flutuante (ouvindo / executando / confirme / parado) num processo separado; deixa o clique passar, nunca pega o foco e fica fora das capturas de tela.
-- `assets/`: Ícones (`skydive.ico`, `skydive_painel.ico`) e o gerador `make_icons.py`.
+- `src/status_overlay.py`: Emblema flutuante animado (o paraquedista) que mostra ouvindo / executando / confirme / parado. Arraste para onde quiser (a posição fica salva). Roda num processo separado, nunca pega o foco, deixa o clique passar enquanto o agente age e fica fora das capturas de tela. Respeita "Mostrar animações" do Windows.
+- `assets/`: Ícones (`skydive.ico`, `skydive_painel.ico`), quadros da animação do emblema (`badge_frames.png`) e o gerador `make_icons.py`.
 - `src/main.py`: CLI interativa com `rich` (limite padrão de `30` passos por tarefa).
 - `tests/test_core.py`: Testes unitários para schemas, conversão de coordenadas, execução simulada e formatação de histórico.
 

@@ -13,3 +13,6 @@ __pycache__/
 
 # Prévia tirada da tela do PC (fica só local)
 assets/indicador_estados.png
+
+# Posição do emblema flutuante (local)
+.skydive_overlay.json
