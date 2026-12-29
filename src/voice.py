@@ -26,6 +26,7 @@ from src import telemetry
 from src.status_overlay import StatusIndicator
 from src.screen import ScreenFrame, capture_primary_screen, compute_frame_diff
 from src.system_control import change_volume, set_mute, set_volume
+from src.window import get_active_window_title
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -69,6 +70,16 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar no perfil "Pessoal", clicar em um link na página, preencher campos sem atalho).
    - `stop_current_task`: interrompe imediatamente qualquer tarefa visual em andamento.
 
+### Guias/abas do navegador ("guia" e "aba" são a mesma coisa) = `quick_action` hotkey, NUNCA execute_computer_task
+- "próxima guia", "guia do lado", "guia da direita", "passa a guia", "vai pra outra guia" → `["ctrl", "tab"]`
+- "guia anterior", "guia da esquerda", "volta uma guia" → `["ctrl", "shift", "tab"]`
+- "primeira guia" → `["ctrl", "1"]`; "segunda guia" → `["ctrl", "2"]` (até 8); "última guia" → `["ctrl", "9"]`
+- "pula duas guias" = chame `["ctrl", "tab"]` duas vezes.
+- "reabre a guia que fechei" → `["ctrl", "shift", "t"]`; "fecha essa guia" → `["ctrl", "w"]`; "nova guia" → `["ctrl", "t"]`
+- "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
+- Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
+- O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
+
 ### Várias janelas do mesmo programa (ex: dois Chrome, um por perfil)
 - "vai pro Chrome do X", "vai pro outro Chrome", "Chrome da esquerda/direita" = `quick_action`
   `focus_window` com `window_title` contendo as palavras do usuário (perfil, "outro", "esquerda",
@@ -88,13 +99,23 @@ VOICE_SPOKEN_INSTRUCTION = """Você é o Jarvis, um assistente de voz local em p
 Seja direto e natural, com respostas curtas.
 Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 - `browser_navigate`: abrir sites ou buscas no navegador já aberto.
-- `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]), rolagem e foco/minimizar/maximizar janelas.
+- `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]; próxima guia / guia do lado = ["ctrl", "tab"]; guia anterior = ["ctrl", "shift", "tab"]), rolagem e foco/minimizar/maximizar janelas.
 - `system_volume`: volume exato do Windows (percent, delta ou mute).
 - `open_app_or_url`: abrir qualquer aplicativo, item da Área de Trabalho ou site.
 - `execute_computer_task`: interações visuais (clicar, ler, preencher) que exigem olhar a tela.
 - `stop_current_task`: quando o usuário pedir para parar, cancelar ou corrigir a ordem.
 - `confirm_pending_action`: quando o usuário confirmar (approve=true) ou recusar (approve=false) uma ação irreversível pendente.
 Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferramenta com `ok: true`.
+
+### Guias/abas do navegador ("guia" e "aba" são a mesma coisa) = `quick_action` hotkey, NUNCA execute_computer_task
+- "próxima guia", "guia do lado", "guia da direita", "passa a guia", "vai pra outra guia" → `["ctrl", "tab"]`
+- "guia anterior", "guia da esquerda", "volta uma guia" → `["ctrl", "shift", "tab"]`
+- "primeira guia" → `["ctrl", "1"]`; "segunda guia" → `["ctrl", "2"]` (até 8); "última guia" → `["ctrl", "9"]`
+- "pula duas guias" = chame `["ctrl", "tab"]` duas vezes.
+- "reabre a guia que fechei" → `["ctrl", "shift", "t"]`; "fecha essa guia" → `["ctrl", "w"]`; "nova guia" → `["ctrl", "t"]`
+- "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
+- Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
+- O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
 
 ### Várias janelas do mesmo programa (ex: dois Chrome, um por perfil)
 - "vai pro Chrome do X", "vai pro outro Chrome", "Chrome da esquerda/direita" = `quick_action`
@@ -161,7 +182,11 @@ def _build_tools() -> list[types.Tool]:
                             "keys": types.Schema(
                                 type=types.Type.ARRAY,
                                 items=types.Schema(type=types.Type.STRING),
-                                description="Teclas para hotkey, ex: ['ctrl', 't'], ['ctrl', 'w'], ['alt', 'f4'].",
+                                description=(
+                                    "Teclas para hotkey, ex: ['ctrl', 't'] nova guia, ['ctrl', 'tab'] próxima guia/guia do lado, "
+                                    "['ctrl', 'shift', 'tab'] guia anterior, ['ctrl', '1'] primeira guia, ['ctrl', 'w'], ['alt', 'f4']. "
+                                    "Nomes sem '_': 'pagedown', 'pageup', 'left', 'right'."
+                                ),
                             ),
                             "window_title": types.Schema(
                                 type=types.Type.STRING,
@@ -775,6 +800,11 @@ class VoiceAssistant:
                     _WINDOW_OK_PREFIXES
                 ):
                     return {"ok": False, "summary": msg}
+                if act.action == "hotkey":
+                    try:
+                        msg += f" Janela ativa: '{get_active_window_title() or 'desconhecida'}'."
+                    except Exception:
+                        pass
                 console.print(f"[green]{escape(msg)}[/green]")
                 return {"ok": True, "status": msg, "summary": msg}
             except Exception as exc:

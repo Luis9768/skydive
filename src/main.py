@@ -31,6 +31,7 @@ from src.executor import (  # noqa: E402
     DEFAULT_MOVE_DURATION,
     EmergencyAbortError,
     EmergencyStopMonitor,
+    InvalidKeyError,
     StaleScreenError,
     actuation_sequence,
     unpark_cursor_from_corner,
@@ -548,6 +549,11 @@ def _run_loop_impl(
                     )
                 except StaleScreenError as exc:
                     note = f"Ação descartada: {exc}"
+                    console.print(f"[yellow]{escape(note)}[/yellow]")
+                    agent.record_step(step, action, executed=False, note=note)
+                    continue
+                except InvalidKeyError as exc:
+                    note = f"Ação não executada: {exc}"
                     console.print(f"[yellow]{escape(note)}[/yellow]")
                     agent.record_step(step, action, executed=False, note=note)
                     continue

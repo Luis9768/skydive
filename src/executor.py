@@ -41,6 +41,10 @@ class StaleScreenError(RuntimeError):
     """Something else drove the mouse/keyboard after the screenshot the action was planned on."""
 
 
+class InvalidKeyError(ValueError):
+    """A hotkey named a key pyautogui does not know (it would be silently ignored)."""
+
+
 class ActuationBusyError(RuntimeError):
     """Mouse/keyboard stayed busy longer than the caller allowed; nothing was executed."""
 
@@ -81,6 +85,21 @@ _KEY_ALIASES: dict[str, str] = {
     "del": "delete",
     "pgup": "pageup",
     "pgdn": "pagedown",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "leftarrow": "left",
+    "rightarrow": "right",
+    "uparrow": "up",
+    "downarrow": "down",
+    "spacebar": "space",
+    "bksp": "backspace",
+    "ins": "insert",
+    "esquerda": "left",
+    "direita": "right",
+    "cima": "up",
+    "baixo": "down",
 }
 
 
@@ -199,8 +218,24 @@ def normalized_to_screen(x: int, y: int, frame: ScreenFrame) -> tuple[int, int]:
 
 
 def _normalize_key(key: str) -> str:
+    """Map a model-written key name to a pyautogui name ('page_down', 'Page Down' -> 'pagedown')."""
     cleaned = key.strip().lower()
-    return _KEY_ALIASES.get(cleaned, cleaned)
+    if cleaned in _KEY_ALIASES:
+        return _KEY_ALIASES[cleaned]
+    if cleaned in pyautogui.KEYBOARD_KEYS:
+        return cleaned
+    squashed = cleaned.replace("_", "").replace("-", "").replace(" ", "")
+    return _KEY_ALIASES.get(squashed, squashed)
+
+
+def _check_keys(keys: list[str]) -> None:
+    """pyautogui silently IGNORES unknown key names; refuse them so nothing half-runs."""
+    unknown = [k for k in keys if k not in pyautogui.KEYBOARD_KEYS]
+    if unknown:
+        raise InvalidKeyError(
+            f"Tecla(s) desconhecida(s): {', '.join(unknown)}. Use nomes como 'pagedown', 'pageup', "
+            "'tab', 'left', 'right', 'up', 'down', 'enter', 'esc', 'f5'."
+        )
 
 
 def _type_text_safely(text: str) -> None:
@@ -349,6 +384,7 @@ def _execute_action_locked(
     if action.action == "hotkey":
         assert action.keys is not None
         normalized_keys = [_normalize_key(k) for k in action.keys]
+        _check_keys(normalized_keys)
         if len(normalized_keys) == 1:
             pyautogui.press(normalized_keys[0])
         elif not any(k in _MODIFIER_KEYS for k in normalized_keys):
