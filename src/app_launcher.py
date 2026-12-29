@@ -120,10 +120,16 @@ _SITE_ALIASES = {
 }
 
 
+def site_key(site: str) -> str:
+    """'e-mail' -> 'gmail', 'YouTube' -> 'youtube'; unknown sites -> 'google'."""
+    key = _SITE_ALIASES.get(site.strip().lower(), site.strip().lower())
+    return key if key in SEARCH_SITES else "google"
+
+
 def search_url(site: str, query: str) -> str:
     """Search URL for a site ('gmail', 'youtube', ...); unknown sites fall back to Google."""
-    key = _SITE_ALIASES.get(site.strip().lower(), site.strip().lower())
-    template = SEARCH_SITES.get(key, SEARCH_SITES["google"])
+    key = site_key(site)
+    template = SEARCH_SITES[key]
     q = query.strip()
     if key == "mercadolivre":
         encoded = urllib.parse.quote(re.sub(r"\s+", "-", q.lower()), safe="-")

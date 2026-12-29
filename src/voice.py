@@ -18,7 +18,8 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from src.agent import DEFAULT_MODEL
-from src.app_launcher import browser_navigate, open_app_or_url_locally, prewarm_caches, search_url
+from src.app_launcher import _browser_in_front, browser_navigate, open_app_or_url_locally, prewarm_caches
+from src.site_search import search_on_site
 from src.executor import EmergencyStopMonitor, actuation, execute_action
 from src.memory import EpisodicMemory
 from src.models import AgentAction, TaskRunResult
@@ -75,7 +76,7 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
    - `fill_document` / `read_document` / `undo_document`: preencher, ler ou desfazer o preenchimento de um documento Word (.docx).
-   - `search_site`: PESQUISAR dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
+   - `search_site`: ABRIR um site e PESQUISAR nele, numa guia só (Gmail, YouTube, Google, Drive, Maps, Mercado Livre).
    - `open_chrome_profile`: entrar/abrir/trocar para um perfil do Google Chrome (direto, sem tela de escolha).
    - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar em um link na página, preencher campos sem atalho).
    - `stop_current_task`: interrompe imediatamente qualquer tarefa visual em andamento.
@@ -95,7 +96,12 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   Antes de agir, separe as etapas e faça TODAS, em ordem. Abrir o site é só a primeira etapa.
 - Assim que uma ferramenta voltar ok, chame IMEDIATAMENTE a próxima etapa, sem esperar nova ordem.
 - Junte etapas quando der: "entra no e-mail e pesquisa X" = UMA chamada `search_site` (site=gmail),
-  não abra o Gmail antes. "No YouTube pesquisa X" = `search_site` (site=youtube).
+  não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
+  ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
+  open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
+  (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
+  estiver aberto. NUNCA pesquise com browser_navigate.
 - Pesquisa num perfil do Chrome ("no Gmail do trabalho procura X") = UMA chamada `search_site` com
   `profile`; NÃO chame open_chrome_profile antes.
 - Etapas que precisam olhar a tela depois da pesquisa (abrir o primeiro resultado, ler o e-mail, clicar
@@ -162,7 +168,7 @@ VOICE_SPOKEN_INSTRUCTION = """Você é o Jarvis, um assistente de voz local em p
 Seja direto e natural, com respostas curtas.
 Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 - `browser_navigate`: abrir sites ou buscas no navegador já aberto.
-- `search_site`: pesquisar dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
+- `search_site`: abrir um site e pesquisar nele, numa guia só (Gmail, YouTube, Google, Drive, Maps, Mercado Livre).
 - `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]; próxima guia / guia do lado = ["ctrl", "tab"]; guia anterior = ["ctrl", "shift", "tab"]), rolagem e foco/minimizar/maximizar janelas.
 - `system_volume`: volume exato do Windows (percent, delta ou mute).
 - `open_app_or_url`: abrir qualquer aplicativo, item da Área de Trabalho ou site.
@@ -186,7 +192,12 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   Antes de agir, separe as etapas e faça TODAS, em ordem. Abrir o site é só a primeira etapa.
 - Assim que uma ferramenta voltar ok, chame IMEDIATAMENTE a próxima etapa, sem esperar nova ordem.
 - Junte etapas quando der: "entra no e-mail e pesquisa X" = UMA chamada `search_site` (site=gmail),
-  não abra o Gmail antes. "No YouTube pesquisa X" = `search_site` (site=youtube).
+  não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
+  ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
+  open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
+  (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
+  estiver aberto. NUNCA pesquise com browser_navigate.
 - Pesquisa num perfil do Chrome ("no Gmail do trabalho procura X") = UMA chamada `search_site` com
   `profile`; NÃO chame open_chrome_profile antes.
 - Etapas que precisam olhar a tela depois da pesquisa (abrir o primeiro resultado, ler o e-mail, clicar
@@ -410,9 +421,10 @@ def _build_tools() -> list[types.Tool]:
                 types.FunctionDeclaration(
                     name="search_site",
                     description=(
-                        "PESQUISA direto dentro de um site, abrindo a página de resultados em <1s, sem visão: "
-                        "e-mails no Gmail, vídeos no YouTube, Google, imagens, arquivos no Drive, lugares no Maps, "
-                        "produtos no Mercado Livre. Use no lugar de abrir o site e digitar na barra de busca."
+                        "ABRE o site e PESQUISA nele, numa guia só (reaproveita a guia do site ou uma guia vazia), "
+                        "em 1-4 s, sem visão: vídeos no YouTube (digita na caixa de busca do próprio YouTube), "
+                        "e-mails no Gmail, Google, imagens, arquivos no Drive, lugares no Maps, produtos no Mercado Livre. "
+                        "Já inclui abrir o site: não abra antes."
                     ),
                     parameters=types.Schema(
                         type=types.Type.OBJECT,
@@ -1156,23 +1168,29 @@ class VoiceAssistant:
             profile = str(args.get("profile") or "").strip()
             if not query:
                 return {"ok": False, "summary": "Informe o que pesquisar (query)."}
-            url = search_url(site, query)
-            console.print(f"\n[bold green]Pesquisa direta:[/bold green] {escape(site)} → {escape(query)}")
-            try:
-                if profile:
-                    def _search_in_profile() -> tuple[bool, str]:
-                        with actuation(FAST_LOCK_TIMEOUT_SECONDS):
-                            return open_chrome_profile(profile, url)
+            console.print(f"\n[bold green]Pesquisa no site:[/bold green] {escape(site)} → {escape(query)}")
 
-                    ok, msg = await asyncio.wait_for(asyncio.to_thread(_search_in_profile), timeout=10.0)
-                else:
-                    msg = await asyncio.wait_for(
-                        asyncio.to_thread(_locked_call, browser_navigate, url, True), timeout=10.0
-                    )
-                    ok = True
+            def _search_locked() -> tuple[bool, str]:
+                with actuation(FAST_LOCK_TIMEOUT_SECONDS):
+                    focus = True
+                    if profile:
+                        # Bring that profile's window up (or start it); the search then runs in
+                        # ITS tab, never in an extra tab opened just for the profile.
+                        ok_p, msg_p = open_chrome_profile(profile, None)
+                        if not ok_p:
+                            return False, msg_p
+                        focus = False
+                        if "trazida para frente" not in msg_p:  # Chrome was started: wait for it
+                            deadline = time.monotonic() + 10
+                            while time.monotonic() < deadline and not _browser_in_front():
+                                time.sleep(0.2)
+                            time.sleep(1.0)
+                    return True, search_on_site(site, query, focus_browser=focus)
+
+            try:
+                ok, msg = await asyncio.wait_for(asyncio.to_thread(_search_locked), timeout=30.0)
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
-            msg = f"{msg} Resultados de '{query}' no {site} abertos." if ok else msg
             console.print(f"[{'green' if ok else 'yellow'}]{escape(msg)}[/]")
             return {"ok": ok, "status": msg, "summary": msg}
 
