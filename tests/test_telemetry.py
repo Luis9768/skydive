@@ -43,6 +43,15 @@ def test_record_and_build_stats_end_to_end() -> None:
     assert stats["tasks"][0]["status"] == "ok" and stats["tools"][0]["n"] == 1
     assert sum(s["visao"] for s in stats["series"]) == 1600
     assert any("imagens da tela" in p["label"] for p in stats["cost_parts"])
+    # input vs output: 1500 in; 80 out + 20 reasoning (billed as output)
+    assert k["tokens_in"] == 1500 and k["tokens_out"] == 100
+    price = telemetry.pricing()["gemini-3.5-flash-lite"]
+    assert abs(k["cost_in"] - round(1500 * price["in_text"] / 1e6, 4)) < 1e-9
+    assert abs(k["cost_in"] + k["cost_out"] - k["cost_usd"]) < 1e-3
+    assert k["active_days"] == 1 and k["cost_per_active_day"] == k["cost_usd"]
+    vis = stats["by_source"][0]
+    assert vis["tokens_in"] == 1500 and vis["tokens_out"] == 100 and vis["calls"] == 2
+    assert stats["models"][0]["tokens_in"] == 1500 and sum(s["tout"] for s in stats["series"]) == 100
 
 
 def test_agent_records_each_attempt() -> None:

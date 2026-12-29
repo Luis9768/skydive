@@ -109,6 +109,13 @@
 
   <section class="kpis" id="kpis"></section>
 
+  <section class="card" style="margin-bottom:12px">
+    <h2>Entrada e saída por parte do Jarvis</h2>
+    <div class="desc"><b>Entrada</b> = o que o Jarvis envia ao Google: as instruções, a conversa até agora, o áudio do microfone e as imagens da tela.
+      <b>Saída</b> = o que o modelo responde (comandos e raciocínio). A voz reenvia a conversa a cada fala, por isso a entrada pesa mais.</div>
+    <div id="by-source"></div>
+  </section>
+
   <section class="grid2">
     <div class="card">
       <h2>Tokens gastos ao longo do tempo</h2>
@@ -177,6 +184,7 @@ const fmtTok = n => n >= 1e6 ? (n / 1e6).toLocaleString("pt-BR", {maximumFractio
 const fmtUsd = n => "US$ " + (n ?? 0).toLocaleString("pt-BR", {minimumFractionDigits: n < 1 ? 4 : 2, maximumFractionDigits: n < 1 ? 4 : 2});
 const fmtS = ms => ms == null ? "–" : (ms / 1000).toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " s";
 const fmtPct = p => p == null ? "–" : p.toLocaleString("pt-BR", {maximumFractionDigits: 1}) + "%";
+const share = (part, total) => total > 0 ? fmtPct(100 * part / total) : "–";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const css = v => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
 
@@ -240,14 +248,16 @@ function stackedTokens(el, series) {
       const s = series[+r.dataset.i];
       showTip(ev, `<b>${esc(s.label)}</b>` + keys.map(([k, c, l]) =>
         `<div class="row"><span><i style="background:${css(c)}"></i>${l}</span><span>${fmtInt(s[k])}</span></div>`).join("") +
+        `<div class="row"><span>Entrada</span><span>${fmtInt(s.tin)}</span></div>` +
+        `<div class="row"><span>Saída</span><span>${fmtInt(s.tout)}</span></div>` +
         `<div class="row"><span>Custo</span><span>${fmtUsd(s.cost)}</span></div>`);
     });
     r.addEventListener("mouseleave", hideTip);
   });
   document.getElementById("table-tokens").innerHTML = table(
-    ["Período", "Visão", "Voz", "Zoom", "Custo"],
-    series.filter(s => s.visao + s.voz + s.zoom > 0).map(s => [s.label, fmtInt(s.visao), fmtInt(s.voz), fmtInt(s.zoom), fmtUsd(s.cost)]),
-    [false, true, true, true, true]);
+    ["Período", "Visão", "Voz", "Zoom", "Entrada", "Saída", "Custo"],
+    series.filter(s => s.visao + s.voz + s.zoom > 0).map(s => [s.label, fmtInt(s.visao), fmtInt(s.voz), fmtInt(s.zoom), fmtInt(s.tin), fmtInt(s.tout), fmtUsd(s.cost)]),
+    [false, true, true, true, true, true, true]);
 }
 
 function latencyChart(el, series) {
@@ -316,20 +326,28 @@ async function load() {
     const k = d.kpi;
     document.getElementById("updated").textContent = `atualizado ${d.generated_at}`;
     document.getElementById("kpis").innerHTML =
-      kpi("Tokens gastos", fmtTok(k.tokens), `${fmtInt(k.voice_turns)} turnos de voz`) +
-      kpi("Custo estimado", fmtUsd(k.cost_usd), "pela tabela paga do Google") +
+      kpi("Tokens de entrada", fmtTok(k.tokens_in), `${fmtUsd(k.cost_in)} · ${share(k.cost_in, k.cost_usd)} do custo`) +
+      kpi("Tokens de saída", fmtTok(k.tokens_out), `${fmtUsd(k.cost_out)} · ${share(k.cost_out, k.cost_usd)} do custo`) +
+      kpi("Custo estimado", fmtUsd(k.cost_usd), k.cost_per_active_day == null ? "pela tabela paga do Google"
+        : `${fmtUsd(k.cost_per_active_day)} por dia de uso · 30 dias assim ≈ ${fmtUsd(k.cost_per_active_day * 30)}`) +
+      kpi("Custo por comando de voz", k.cost_per_voice_command == null ? "–" : fmtUsd(k.cost_per_voice_command), `${fmtInt(k.voice_commands)} comandos · ${fmtInt(k.voice_turns)} turnos`) +
       kpi("Chamadas ao Google (visão)", fmtInt(k.google_calls), k.error_pct == null ? "" : `${fmtPct(k.error_pct)} com erro`) +
       kpi("Resposta do modelo", fmtS(k.vision_p50), k.vision_p95 == null ? "mediana por passo" : `mediana · pior caso ${fmtS(k.vision_p95)}`) +
-      kpi("Tarefas concluídas", k.tasks_ok_pct == null ? "–" : fmtPct(k.tasks_ok_pct), `${fmtInt(k.tasks)} tarefas` + (k.task_median_s ? ` · ${k.task_median_s.toLocaleString("pt-BR")} s cada` : "")) +
-      kpi("Comandos de voz", fmtInt(k.voice_commands), "");
+      kpi("Tarefas concluídas", k.tasks_ok_pct == null ? "–" : fmtPct(k.tasks_ok_pct), `${fmtInt(k.tasks)} tarefas` + (k.task_median_s ? ` · ${k.task_median_s.toLocaleString("pt-BR")} s cada` : ""));
     stackedTokens(document.getElementById("chart-tokens"), d.series);
     latencyChart(document.getElementById("chart-latency"), d.series);
     barList(document.getElementById("cost-parts"), d.cost_parts.map(c => ({label: c.label, v: c.usd})), fmtUsd, css("--series-1"), "Sem custo neste período.");
     barList(document.getElementById("errors"), d.errors.map(e => ({label: "⚠ " + e.label, v: e.n})), fmtInt, css("--critical"), "✓ Nenhum erro neste período.");
+    document.getElementById("by-source").innerHTML = table(
+      ["Parte", "Chamadas", "Tokens de entrada", "Tokens de saída", "Custo da entrada", "Custo da saída", "Custo total"],
+      d.by_source.map(b => [esc(b.source), fmtInt(b.calls), fmtTok(b.tokens_in), fmtTok(b.tokens_out), fmtUsd(b.cost_in), fmtUsd(b.cost_out), `<b>${fmtUsd(b.cost)}</b>`])
+        .concat(d.by_source.length > 1 ? [["<b>Total</b>", "", `<b>${fmtTok(k.tokens_in)}</b>`, `<b>${fmtTok(k.tokens_out)}</b>`,
+          `<b>${fmtUsd(k.cost_in)}</b>`, `<b>${fmtUsd(k.cost_out)}</b>`, `<b>${fmtUsd(k.cost_usd)}</b>`]] : []),
+      [false, true, true, true, true, true, true]);
     document.getElementById("models").innerHTML = table(
-      ["Modelo", "Usado em", "Chamadas", "Sucesso", "Mediana", "p95", "Tokens", "Custo"],
-      d.models.map(m => [`<span style="white-space:nowrap">${esc(m.model)}</span>`, esc(m.sources), fmtInt(m.calls), fmtPct(m.ok_pct), fmtS(m.p50), fmtS(m.p95), fmtTok(m.tokens), m.priced ? fmtUsd(m.cost) : "sem preço"]),
-      [false, false, true, true, true, true, true, true]);
+      ["Modelo", "Usado em", "Chamadas", "Sucesso", "Mediana", "p95", "Entrada", "Saída", "Custo"],
+      d.models.map(m => [`<span style="white-space:nowrap">${esc(m.model)}</span>`, esc(m.sources), fmtInt(m.calls), fmtPct(m.ok_pct), fmtS(m.p50), fmtS(m.p95), fmtTok(m.tokens_in), fmtTok(m.tokens_out), m.priced ? fmtUsd(m.cost) : "sem preço"]),
+      [false, false, true, true, true, true, true, true, true]);
     document.getElementById("tools").innerHTML = table(
       ["Comando", "Vezes", "Deu certo", "Cancelados", "Tempo (mediana)"],
       d.tools.map(t => [esc(t.tool), fmtInt(t.n), fmtPct(t.ok_pct), fmtInt(t.cancelled), fmtS(t.p50)]),

@@ -86,6 +86,8 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
                 "t0": b0.timestamp(),
                 "t1": (b0 + step).timestamp(),
                 "tokens": {"visao": 0, "voz": 0, "zoom": 0},
+                "tin": 0,
+                "tout": 0,
                 "cost": 0.0,
                 "lat": [],
                 "calls": 0,
@@ -102,6 +104,10 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
     cost_parts: dict[str, float] = {}
     total_tokens = 0
     total_cost = 0.0
+    tok_in = tok_out = 0
+    cost_in = cost_out = 0.0
+    by_source: dict[str, dict[str, Any]] = {}
+    active_days: set[str] = set()
     vision_lat: list[float] = []
     google_calls = 0
     google_errors = 0
@@ -109,18 +115,50 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
         tok = int(c["total"] or 0)
         total_tokens += tok
         total_cost += float(c["cost_usd"] or 0)
+        # Input = what Jarvis sends (screen, audio, instructions, conversation so far);
+        # output = what the model writes back, including its reasoning (billed as output).
+        p = telemetry.pricing().get(c["model"], {})
+        tin = int((c["in_text"] or 0) + (c["in_image"] or 0) + (c["in_audio"] or 0))
+        tout = int((c["out_text"] or 0) + (c["out_audio"] or 0) + (c["thinking"] or 0))
+        cin = (
+            (c["in_text"] or 0) * p.get("in_text", 0)
+            + (c["in_image"] or 0) * p.get("in_image", 0)
+            + (c["in_audio"] or 0) * p.get("in_audio", 0)
+        ) / 1_000_000
+        cout = (
+            ((c["out_text"] or 0) + (c["thinking"] or 0)) * p.get("out_text", 0)
+            + (c["out_audio"] or 0) * p.get("out_audio", 0)
+        ) / 1_000_000
+        tok_in += tin
+        tok_out += tout
+        cost_in += cin
+        cost_out += cout
+        if tin or tout:
+            active_days.add(datetime.fromtimestamp(c["ts"]).strftime("%Y-%m-%d"))
+        src = by_source.setdefault(
+            c["source"], {"source": SOURCE_LABELS.get(c["source"], c["source"]), "tin": 0, "tout": 0, "cin": 0.0, "cout": 0.0, "n": 0}
+        )
+        src["tin"] += tin
+        src["tout"] += tout
+        src["cin"] += cin
+        src["cout"] += cout
+        src["n"] += 1
         b = _bucket(c["ts"])
         if b:
             b["tokens"][c["source"]] = b["tokens"].get(c["source"], 0) + tok
+            b["tin"] += tin
+            b["tout"] += tout
             b["cost"] += float(c["cost_usd"] or 0)
         m = by_model.setdefault(
-            c["model"], {"model": c["model"], "calls": 0, "ok": 0, "lat": [], "tokens": 0, "cost": 0.0, "sources": set()}
+            c["model"],
+            {"model": c["model"], "calls": 0, "ok": 0, "lat": [], "tokens": 0, "tin": 0, "tout": 0, "cost": 0.0, "sources": set()},
         )
         m["tokens"] += tok
+        m["tin"] += tin
+        m["tout"] += tout
         m["cost"] += float(c["cost_usd"] or 0)
         m["sources"].add(c["source"])
         # Price split: where does the money go?
-        p = telemetry.pricing().get(c["model"], {})
         parts = {
             "Entrada: texto e contexto": (c["in_text"] or 0) * p.get("in_text", 0),
             "Entrada: imagens da tela": (c["in_image"] or 0) * p.get("in_image", 0),
@@ -166,6 +204,8 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
                 "p50": _pct(m["lat"], 0.5),
                 "p95": _pct(m["lat"], 0.95),
                 "tokens": m["tokens"],
+                "tokens_in": m["tin"],
+                "tokens_out": m["tout"],
                 "cost": round(m["cost"], 4),
                 "priced": m["model"] in telemetry.pricing(),
             }
@@ -210,7 +250,16 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
         "generated_at": now.strftime("%d/%m/%Y %H:%M:%S"),
         "kpi": {
             "tokens": total_tokens,
+            "tokens_in": tok_in,
+            "tokens_out": tok_out,
+            "cost_in": round(cost_in, 4),
+            "cost_out": round(cost_out, 4),
             "cost_usd": round(total_cost, 4),
+            "active_days": len(active_days),
+            "cost_per_active_day": round(total_cost / len(active_days), 4) if active_days else None,
+            "cost_per_voice_command": round(
+                sum(v["cin"] + v["cout"] for k, v in by_source.items() if k == "voz") / len(tools), 5
+            ) if tools else None,
             "google_calls": google_calls,
             "error_pct": round(100 * google_errors / google_calls, 1) if google_calls else None,
             "vision_p50": _pct(vision_lat, 0.5),
@@ -227,6 +276,8 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
                 "visao": b["tokens"]["visao"],
                 "voz": b["tokens"]["voz"],
                 "zoom": b["tokens"]["zoom"],
+                "tin": b["tin"],
+                "tout": b["tout"],
                 "cost": round(b["cost"], 5),
                 "p50": _pct(b["lat"], 0.5),
                 "p95": _pct(b["lat"], 0.95),
@@ -240,6 +291,18 @@ def build_stats(rng: str = "24h", db_path: Optional[Path] = None, now: Optional[
         ],
         "cost_parts": [
             {"label": k, "usd": round(v, 5)} for k, v in sorted(cost_parts.items(), key=lambda x: -x[1])[:8]
+        ],
+        "by_source": [
+            {
+                "source": v["source"],
+                "calls": v["n"],
+                "tokens_in": v["tin"],
+                "tokens_out": v["tout"],
+                "cost_in": round(v["cin"], 4),
+                "cost_out": round(v["cout"], 4),
+                "cost": round(v["cin"] + v["cout"], 4),
+            }
+            for v in sorted(by_source.values(), key=lambda x: -(x["cin"] + x["cout"]))
         ],
         "models": models_out,
         "tools": tools_out,
