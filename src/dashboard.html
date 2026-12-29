@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Skydive · Consumo e comportamento</title>
+<title>Jarvis · Consumo e comportamento</title>
 <style>
   .viz-root {
     color-scheme: light;
@@ -97,7 +97,7 @@
 <body>
 <div class="viz-root">
   <header>
-    <h1>Skydive · Consumo e comportamento</h1>
+    <h1>Jarvis · Consumo e comportamento</h1>
     <span class="sub" id="updated">carregando…</span>
     <div class="filters" role="group" aria-label="Período">
       <button data-range="hoje">Hoje</button>
@@ -112,7 +112,7 @@
   <section class="grid2">
     <div class="card">
       <h2>Tokens gastos ao longo do tempo</h2>
-      <div class="desc">Quanto cada parte do Skydive consumiu em cada período.</div>
+      <div class="desc">Quanto cada parte do Jarvis consumiu em cada período.</div>
       <div class="legend">
         <span><i style="background:var(--series-1)"></i>Visão (cliques)</span>
         <span><i style="background:var(--series-2)"></i>Voz (Live)</span>
@@ -141,7 +141,7 @@
     </div>
     <div class="card">
       <h2>Erros do Google</h2>
-      <div class="desc">Falhas por tipo. O Skydive troca de modelo e tenta de novo sozinho.</div>
+      <div class="desc">Falhas por tipo. O Jarvis troca de modelo e tenta de novo sozinho.</div>
       <div class="bars" id="errors"></div>
     </div>
   </section>
@@ -342,7 +342,7 @@ async function load() {
         `<span class="status ${t.status}">${st[t.status]}</span>`]),
       [false, false, false, true, true, false]);
   } catch (e) {
-    document.getElementById("updated").textContent = "sem conexão com o Skydive (" + e.message + ")";
+    document.getElementById("updated").textContent = "sem conexão com o Jarvis (" + e.message + ")";
   }
 }
 

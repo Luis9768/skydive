@@ -284,7 +284,7 @@ def prewarm_caches() -> None:
         except Exception:
             pass
 
-    threading.Thread(target=_work, name="skydive-prewarm", daemon=True).start()
+    threading.Thread(target=_work, name="jarvis-prewarm", daemon=True).start()
 
 
 def _tokenize_norm(text: str) -> list[str]:

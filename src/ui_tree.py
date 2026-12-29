@@ -224,7 +224,7 @@ def read_window_elements(
         except Exception as exc:
             logger.debug("UIA indisponível: %s", exc)
 
-    t = threading.Thread(target=_work, name="skydive-uia", daemon=True)
+    t = threading.Thread(target=_work, name="jarvis-uia", daemon=True)
     t.start()
     t.join(timeout)
     return result[0] if result else []

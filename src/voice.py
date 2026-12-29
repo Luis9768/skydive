@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import platform
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -51,8 +52,9 @@ FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_vol
 VISUAL_TOOLS = {"execute_computer_task"}
 CONTROL_TOOLS = {"stop_current_task", "confirm_pending_action"}
 
-VOICE_SILENT_INSTRUCTION = """Você é o Skydive, um executor silencioso de comandos de voz para controlar o computador do usuário.
+VOICE_SILENT_INSTRUCTION = """Você é o Jarvis, um executor silencioso de comandos de voz para controlar o computador do usuário.
 O usuário NÃO quer respostas faladas nem bate-papo: ele fala a ordem e você executa na tela o mais rápido possível.
+Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 
 ### Regras Obrigatórias
 1. **NÃO converse e NÃO gere explicações verbais.** Ao receber uma ordem (simples ou composta com várias etapas), acione imediatamente as ferramentas sem fazer perguntas desnecessárias.
@@ -82,8 +84,9 @@ O usuário NÃO quer respostas faladas nem bate-papo: ele fala a ordem e você e
   falando perto) devem ser IGNORADAS: não chame nenhuma ferramenta.
 """
 
-VOICE_SPOKEN_INSTRUCTION = """Você é o Skydive, um assistente de voz local em português do Brasil que controla o computador do usuário em tempo real.
+VOICE_SPOKEN_INSTRUCTION = """Você é o Jarvis, um assistente de voz local em português do Brasil que controla o computador do usuário em tempo real.
 Seja direto e natural, com respostas curtas.
+Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 - `browser_navigate`: abrir sites ou buscas no navegador já aberto.
 - `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]), rolagem e foco/minimizar/maximizar janelas.
 - `system_volume`: volume exato do Windows (percent, delta ou mute).
@@ -541,6 +544,29 @@ class VoiceAssistant:
             self.status.set("executando", self._status_goal)
         elif self._connected:
             self.status.set("ouvindo")
+
+    def _install_console_close_handler(self) -> None:
+        """Clicking X on the terminal (or logoff/shutdown): stop tasks and the orb right away."""
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+        def _on_console_event(ctrl_type: int) -> bool:
+            if ctrl_type in (2, 5, 6):  # CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+                try:
+                    self._cancel_active_runs()  # running task stops; pending confirmation refused
+                    self.status.close()
+                except Exception:
+                    pass
+            return False  # let Windows end the process as usual
+
+        self._console_handler = handler_type(_on_console_event)  # keep a reference (no GC)
+        try:
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(self._console_handler, True)
+        except Exception:
+            pass
 
     def _clear_playback(self) -> None:
         self._playback_buffer.clear()
@@ -1004,7 +1030,7 @@ class VoiceAssistant:
                             output_tx = getattr(server_content, "output_transcription", None)
                             if output_tx and getattr(output_tx, "text", None):
                                 style = "cyan" if self.speak_replies else "dim cyan"
-                                console.print(f"[{style}]Skydive:[/{style}] {escape(output_tx.text)}")
+                                console.print(f"[{style}]Jarvis:[/{style}] {escape(output_tx.text)}")
 
                             if self.speak_replies:
                                 model_turn = getattr(server_content, "model_turn", None)
@@ -1108,6 +1134,7 @@ class VoiceAssistant:
         prewarm_caches()  # scan shortcuts/Store apps in background so the 1st "abre X" is instant
         self.status.start()
         self.status.set("conectando")
+        self._install_console_close_handler()
         # Ctrl+Shift+Q works during the whole voice session (not only inside a visual task).
         hotkey_monitor = EmergencyStopMonitor(
             on_abort=lambda: loop.call_soon_threadsafe(self._emergency_stop, hotkey_monitor)
@@ -1129,7 +1156,7 @@ class VoiceAssistant:
                 "Ações irreversíveis pedem confirmação: diga 'confirma' ou 'não'.\n"
                 "Segurança: mova o mouse para um canto da tela ou pressione [bold]Ctrl+Shift+Q[/bold] para abortar ações.\n"
                 "Pressione [bold]Ctrl+C[/bold] no terminal para sair.",
-                title="Skydive Voice",
+                title="Jarvis",
                 border_style="green",
             )
         )

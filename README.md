@@ -1,4 +1,4 @@
-# Gemini Computer Use (Estilo Skydive)
+# Jarvis — Gemini Computer Use
 
 Agente local autônomo de controle de computador em Python usando a API oficial do Google Gemini (`google-genai`) e o modelo rápido `gemini-3.5-flash-lite` (com `ThinkingLevel.MINIMAL`).
 
@@ -22,9 +22,9 @@ O agente captura a tela principal **e lê a estrutura da janela ativa (Windows U
 - `src/agent.py`: Integração com `google-genai`, scratchpad persistente para tarefas longas e detecção anti-estagnação.
 - `src/voice.py`: Modo de voz em tempo real focado em ações (`--voice`, silencioso por padrão; use `--speak` se quiser respostas faladas), com fila sequencial FIFO, compressão de contexto e retomada de sessão.
 - `src/telemetry.py`: Registro local (SQLite `.skydive_metrics.db`) de cada chamada ao Gemini (tokens por tipo, tempo, erro, custo estimado), de cada comando de voz e de cada tarefa. Preços editáveis em `pricing.json`.
-- `src/dashboard.py` + `src/dashboard.html`: Painel local em http://127.0.0.1:8765 (só no seu PC) com tokens, custo estimado, tempo de resposta, erros, modelos e tarefas; atualiza a cada 10 s. Abra com `Abrir_Painel_Skydive.bat` ou o atalho "Skydive Painel".
-- `src/status_overlay.py`: Emblema flutuante animado (o paraquedista) que mostra ouvindo / executando / confirme / parado. Arraste para onde quiser (a posição fica salva). Roda num processo separado, nunca pega o foco, deixa o clique passar enquanto o agente age e fica fora das capturas de tela. Respeita "Mostrar animações" do Windows.
-- `assets/`: Ícones (`skydive.ico`, `skydive_painel.ico`), quadros da animação do emblema (`badge_frames.png`) e o gerador `make_icons.py`.
+- `src/dashboard.py` + `src/dashboard.html`: Painel local em http://127.0.0.1:8765 (só no seu PC) com tokens, custo estimado, tempo de resposta, erros, modelos e tarefas; atualiza a cada 10 s. Abra com `Abrir_Painel_Jarvis.bat` ou o atalho "Jarvis Painel".
+- `src/status_overlay.py` + `src/orb.py`: Orbe flutuante animado do Jarvis: anéis de HUD girando e ondas de voz que crescem quando você fala. A cor mostra o estado (ciano ouvindo, azul executando, âmbar confirme, vermelho parado) e um rótulo aparece embaixo. Arraste para onde quiser (a posição fica salva). Roda num processo separado, fecha junto quando você fecha o terminal, nunca pega o foco, deixa o clique passar enquanto o agente age e fica fora das capturas de tela. Respeita "Mostrar animações" do Windows.
+- `assets/`: Ícones dos atalhos (`jarvis.ico`, `jarvis_painel.ico`) e o gerador `make_icons.py`, que usa o mesmo desenho do orbe.
 - `src/main.py`: CLI interativa com `rich` (limite padrão de `30` passos por tarefa).
 - `tests/test_core.py`: Testes unitários para schemas, conversão de coordenadas, execução simulada e formatação de histórico.
 
@@ -94,6 +94,7 @@ python -m src.main "Abrir a calculadora" --auto --max-steps 10
 
 # Modo de interação por voz em tempo real (Gemini Live API)
 python -m src.main --voice
+# ou dê dois cliques em Iniciar_Jarvis.bat / no atalho "Jarvis" da área de trabalho
 
 # Voz sem enviar a tela ao vivo (economiza tokens)
 python -m src.main --voice --no-screen-stream

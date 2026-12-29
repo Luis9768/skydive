@@ -174,7 +174,7 @@ _INSTANCE_MUTEX: Optional[int] = None
 
 
 def _acquire_single_instance(name: str) -> bool:
-    """Windows named mutex: False if another Skydive voice session is already running."""
+    """Windows named mutex: False if another Jarvis voice session is already running."""
     global _INSTANCE_MUTEX
     if sys.platform != "win32":
         return True
@@ -634,9 +634,9 @@ def main() -> int:
     _configure_logging(args.verbose)
 
     if args.voice:
-        if not _acquire_single_instance("SkydiveVoice"):
+        if not _acquire_single_instance("JarvisVoice"):
             console.print(
-                "[bold red]O Skydive Voz já está aberto em outra janela.[/bold red] "
+                "[bold red]O Jarvis já está aberto em outra janela.[/bold red] "
                 "Feche a outra antes (duas cópias ouvem o mesmo microfone e agem em dobro)."
             )
             return 1

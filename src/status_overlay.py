@@ -1,13 +1,15 @@
-"""Floating status pill ("Skydive ouvindo / executando / confirme"), always on top.
+"""Jarvis floating orb: an animated, draggable status window ("ouvindo / executando / confirme").
 
-Runs in its OWN process (`python -m src.status_overlay`), fed JSON lines on stdin by
-`StatusIndicator` in the voice process, so a crash or hang here can never affect voice or
-the agent. It exits by itself when the voice process goes away (stdin closes).
+Runs in its OWN process (`python -m src.status_overlay --parent-pid N`), fed JSON lines on
+stdin by `StatusIndicator` in the voice process, so a crash or hang here can never affect the
+voice or the agent. It closes by itself as soon as the voice process is gone: stdin closes, and
+it also watches the parent process every frame (closing the terminal ends both at once).
 
-It is a small animated emblem (the parachuting cursor) that the user can drag anywhere;
-the position is remembered in `.skydive_overlay.json`. It never interferes with the agent:
-- never takes focus; while a task runs or waits for confirmation it is click-through, so the
-  agent's clicks and scrolls reach the app underneath;
+The orb (see `src/orb.py`) has holographic HUD rings and voice waves that follow the
+microphone. Drag it anywhere; the position is saved in `.skydive_overlay.json`. It never
+interferes with the agent:
+- never takes focus; only the orb itself catches the mouse, and only while Jarvis is idle;
+  while a task runs or waits for confirmation it is fully click-through;
 - excluded from screen capture (WDA_EXCLUDEFROMCAPTURE), so Gemini never sees it;
 - no title, no taskbar button, no Alt-Tab entry (ignored by the agent's window lists).
 """
@@ -22,18 +24,17 @@ import threading
 import time
 from typing import Optional
 
-# state -> (orb color, label prefix, icon)
+# state -> (unused legacy colour, label, icon)
 STATES = {
-    "conectando": ("#8b93a7", "Conectando…", "…"),
-    "reconectando": ("#8b93a7", "Reconectando…", "…"),
-    "ouvindo": ("#338ced", "Skydive ouvindo", ""),
-    "executando": ("#f47230", "Executando", ""),
-    "confirmar": ("#fbb315", "Diga “confirma” ou “não”", "?"),
-    "parado": ("#dc3c3d", "Parado", "■"),
-    "erro": ("#dc3c3d", "Erro", "!"),
+    "conectando": ("", "Jarvis conectando…", ""),
+    "reconectando": ("", "Reconectando…", ""),
+    "ouvindo": ("", "Jarvis ouvindo", ""),
+    "executando": ("", "Executando", ""),
+    "confirmar": ("", "Diga “confirma” ou “não”", "?"),
+    "parado": ("", "Parado", "■"),
+    "erro": ("", "Erro", "!"),
 }
 MIN_HOLD = {"parado": 2.5, "erro": 2.5, "executando": 0.8}
-PILL_H = 40
 MAX_TEXT = 46
 
 
@@ -54,7 +55,7 @@ class StatusIndicator:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self._proc = subprocess.Popen(
-                [sys.executable, "-m", "src.status_overlay"],
+                [sys.executable, "-m", "src.status_overlay", "--parent-pid", str(os.getpid())],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -126,75 +127,22 @@ class StatusIndicator:
 
 # --------------------------------------------------------------------------- overlay process
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FRAMES_PATH = os.path.join(ROOT_DIR, "assets", "badge_frames.png")
 POS_PATH = os.path.join(ROOT_DIR, ".skydive_overlay.json")
-BADGE = 72            # emblem size (px), must match assets/make_icons.py BADGE_PX
-PAD = 7               # room for the state ring around the emblem
-BOX = BADGE + 2 * PAD
-# Ring/accent colour per state (status colours always come with a text label).
-RING = {
-    "conectando": "#8b93a7", "reconectando": "#8b93a7", "ouvindo": "#00e5ff",
-    "executando": "#00e5ff", "confirmar": "#fbb315", "parado": "#dc3c3d", "erro": "#dc3c3d",
-}
-# Seconds per sway loop: calm when listening, lively while working.
-LOOP_SECONDS = {"ouvindo": 2.6, "conectando": 2.6, "reconectando": 2.6, "executando": 1.2, "confirmar": 1.8}
+WIN_W, WIN_H = 300, 186      # window (transparent where nothing is drawn)
+ORB = 150                    # orb image size inside the window (halo included)
+ORB_CX, ORB_CY = WIN_W // 2, 78
+GRAB_R = 36                  # radius around the orb centre that catches the mouse
+PILL_Y = 152
 PILL_ENTER, PILL_EXIT = 0.22, 0.15  # exit faster than enter
+FRAME_MS = 40
 
 
-def _user32():
-    import ctypes
-
-    u = ctypes.windll.user32
-    u.GetWindowLongW.restype = ctypes.c_long
-    return u
-
-
-def _apply_window_styles(hwnd: int) -> None:
-    """No focus, no taskbar/Alt-Tab, always on top, invisible to screen capture."""
-    import ctypes
-
-    user32 = _user32()
-    GWL_EXSTYLE = -20
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST = 0x80000, 0x80, 0x08000000, 0x8
-    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
-    user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020)
-    if os.environ.get("SKYDIVE_OVERLAY_CAPTURABLE") == "1":  # only for taking a preview picture
-        return
-    try:
-        user32.SetWindowDisplayAffinity(hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE (Win10 2004+)
-    except Exception:
-        pass
-
-
-def _set_click_through(hwnd: int, on: bool) -> None:
-    """While the agent acts, clicks and wheel must pass through the emblem to the app below."""
-    user32 = _user32()
-    style = user32.GetWindowLongW(hwnd, -20)
-    new = (style | 0x20) if on else (style & ~0x20)
-    if new != style:
-        user32.SetWindowLongW(hwnd, -20, new)
-
-
-def _work_area() -> tuple[int, int, int, int]:
-    import ctypes
-    from ctypes import wintypes
-
-    rect = wintypes.RECT()
-    ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0)  # SPI_GETWORKAREA
-    return rect.left, rect.top, rect.right, rect.bottom
-
-
-def _animations_enabled() -> bool:
-    """Respect Windows 'Show animations' (reduced motion)."""
-    import ctypes
-
-    flag = ctypes.c_int(1)
-    try:
-        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(flag), 0)  # SPI_GETCLIENTAREAANIMATION
-    except Exception:
-        return True
-    return bool(flag.value)
+def text_for(state: str, detail: str) -> tuple[str, str]:
+    label = STATES.get(state, STATES["ouvindo"])[1]
+    if detail and state in ("executando", "confirmar", "erro", "reconectando"):
+        d = detail if len(detail) <= MAX_TEXT else detail[: MAX_TEXT - 1] + "…"
+        return (label + (":" if state == "executando" else " ·"), d)
+    return (label, "")
 
 
 def _load_pos() -> Optional[tuple[int, int]]:
@@ -214,40 +162,84 @@ def _save_pos(x: int, y: int) -> None:
         pass
 
 
-def _ease_out(t: float) -> float:
-    return 1 - (1 - t) ** 3
+def clamp_window(x: int, y: int, area: tuple[int, int, int, int]) -> tuple[int, int]:
+    """Keep the whole window (orb and its label) on screen."""
+    l, t, r, b = area
+    x = max(l, min(x, r - WIN_W))
+    y = max(t, min(y, b - WIN_H))
+    return x, y
 
 
-def _ease_in(t: float) -> float:
-    return t ** 3
+def run_overlay(parent_pid: Optional[int] = None) -> None:
+    import ctypes
+    from ctypes import wintypes
 
+    from PIL import Image
 
-def run_overlay() -> None:
-    import tkinter as tk
-    import tkinter.font as tkfont
+    from src.orb import look_for, pill_image, premultiplied_bgra, render_orb
 
-    KEY = "#010203"
-    root = tk.Tk()
-    root.title("")
-    root.overrideredirect(True)
-    root.attributes("-topmost", True)
-    root.attributes("-transparentcolor", KEY)
-    root.configure(bg=KEY)
-    canvas = tk.Canvas(root, bg=KEY, highlightthickness=0, bd=0, width=BOX, height=BOX, cursor="fleur")
-    canvas.pack(fill="both", expand=True)
-    font = tkfont.Font(family="Segoe UI", size=10, weight="bold")
-    small = tkfont.Font(family="Segoe UI", size=10)
+    user32, gdi32, kernel32 = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.kernel32
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
-    frames: list[tk.PhotoImage] = []
-    try:
-        sheet = tk.PhotoImage(file=FRAMES_PATH)
-        for i in range(sheet.width() // BADGE):
-            f = tk.PhotoImage(width=BADGE, height=BADGE)
-            f.tk.call(f, "copy", sheet, "-from", i * BADGE, 0, (i + 1) * BADGE, BADGE)
-            frames.append(f)
-    except Exception:
-        frames = []
-    animate = _animations_enabled()
+    class WNDCLASSEXW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("style", wintypes.UINT), ("lpfnWndProc", WNDPROC),
+                    ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON), ("hCursor", ctypes.c_void_p), ("hbrBackground", wintypes.HBRUSH),
+                    ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR), ("hIconSm", wintypes.HICON)]
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                    ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+    class BLENDFUNCTION(ctypes.Structure):
+        _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                    ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.DefWindowProcW.restype = LRESULT
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                       ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                       wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.GetDC.argtypes = [wintypes.HWND]
+    gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
+    gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+    gdi32.CreateDIBSection.restype = ctypes.c_void_p
+    gdi32.CreateDIBSection.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+                                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, wintypes.DWORD]
+    gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.UpdateLayeredWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.SIZE),
+                                           ctypes.c_void_p, ctypes.POINTER(wintypes.POINT), wintypes.DWORD,
+                                           ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, wintypes.UINT]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+    def work_area() -> tuple[int, int, int, int]:
+        rect = wintypes.RECT()
+        user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0)  # SPI_GETWORKAREA
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    def animations_on() -> bool:
+        flag = ctypes.c_int(1)
+        try:
+            user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(flag), 0)  # SPI_GETCLIENTAREAANIMATION
+        except Exception:
+            return True
+        return bool(flag.value)
+
+    parent = kernel32.OpenProcess(0x00100000, False, parent_pid) if parent_pid else None  # SYNCHRONIZE
+
+    def parent_gone() -> bool:
+        return bool(parent) and kernel32.WaitForSingleObject(parent, 0) == 0  # WAIT_OBJECT_0
 
     inbox: "queue.Queue[dict[str, object]]" = queue.Queue()
 
@@ -259,68 +251,53 @@ def run_overlay() -> None:
                 continue
         inbox.put({"quit": True})  # parent closed the pipe / died
 
+    # Start reading stdin only after every import is done: on Windows a thread blocked on the
+    # stdin pipe can stall a later import (numpy) until the pipe closes.
     threading.Thread(target=reader, daemon=True).start()
 
-    l, t, r, b = _work_area()
-    pos = _load_pos() or (r - BOX - 28, b - BOX - 18)
+    animate = animations_on()
+    t0 = time.monotonic()
     st: dict[str, object] = {
-        "state": "conectando", "detail": "", "since": time.monotonic(), "level": 0.0, "pending": None,
-        "x": pos[0], "y": pos[1], "phase": 0.0, "last": time.monotonic(),
-        "pill": 0.0, "pill_from": 0.0, "pill_to": 0.0, "pill_t0": 0.0, "pill_text": ("", ""),
-        "drag": None, "geom": None, "hwnd": None, "through": None,
+        "state": "conectando", "detail": "", "since": t0, "level": 0.0, "pending": None,
+        "pill_img": None, "pill_alpha": 0.0, "pill_from": 0.0, "pill_to": 0.0, "pill_t0": t0, "pill_next": None,
+        "through": None, "moving": False, "switching": False,
     }
 
-    def clamp_pos() -> None:
-        l, t, r, b = _work_area()
-        st["x"] = max(l, min(int(st["x"]), r - BOX))  # type: ignore[arg-type]
-        st["y"] = max(t, min(int(st["y"]), b - BOX))  # type: ignore[arg-type]
+    WM_DESTROY, WM_TIMER, WM_NCHITTEST, WM_MOUSEACTIVATE = 0x0002, 0x0113, 0x0084, 0x0021
+    WM_NCLBUTTONDBLCLK, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCRBUTTONUP = 0x00A3, 0x0231, 0x0232, 0x00A5
 
-    clamp_pos()
+    hwnd_box: list[int] = [0]
 
-    def text_for(state: str, detail: str) -> tuple[str, str]:
-        label = STATES.get(state, STATES["ouvindo"])[1]
-        if detail and state in ("executando", "confirmar", "erro", "reconectando"):
-            d = detail if len(detail) <= MAX_TEXT else detail[: MAX_TEXT - 1] + "…"
-            return (label + (":" if state == "executando" else " ·"), d)
-        return (label, "")
+    def set_click_through(on: bool) -> None:
+        if st["through"] == on or not hwnd_box[0]:
+            return
+        style = user32.GetWindowLongW(hwnd_box[0], -20)
+        user32.SetWindowLongW(hwnd_box[0], -20, (style | 0x20) if on else (style & ~0x20))
+        st["through"] = on
 
-    def pill_target(state: str) -> float:
-        if state == "ouvindo":
-            return 0.0  # idle: just the emblem, nothing to read
-        head, tail = text_for(state, str(st["detail"]))
-        return float(28 + font.measure(head) + (small.measure(" " + tail) if tail else 0))
-
-    def retarget_pill() -> None:
-        now = time.monotonic()
-        st["pill_from"], st["pill_to"], st["pill_t0"] = current_pill(now), pill_target(str(st["state"])), now
-        if st["pill_to"]:
-            st["pill_text"] = text_for(str(st["state"]), str(st["detail"]))
-
-    def current_pill(now: float) -> float:
-        a, z = float(st["pill_from"]), float(st["pill_to"])  # type: ignore[arg-type]
-        if a == z:
-            return z
-        dur = PILL_ENTER if z > a else PILL_EXIT
-        k = min(1.0, (now - float(st["pill_t0"])) / dur)  # type: ignore[arg-type]
-        if not animate:
-            k = 1.0
-        return a + (z - a) * (_ease_out(k) if z > a else _ease_in(k))
+    def save_window_pos() -> None:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd_box[0], ctypes.byref(r))
+        x, y = clamp_window(r.left, r.top, work_area())
+        if (x, y) != (r.left, r.top):
+            user32.SetWindowPos(hwnd_box[0], None, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)  # NOSIZE|NOZORDER|NOACTIVATE
+        _save_pos(x, y)
 
     def set_state(state: str, detail: str) -> None:
-        st.update(state=state, detail=detail, since=time.monotonic(), pending=None)
-        retarget_pill()
-        hwnd = st["hwnd"]
-        through = state in ("executando", "confirmar")
-        if hwnd and st["through"] != through:
-            _set_click_through(int(hwnd), through)  # type: ignore[arg-type]
-            st["through"] = through
+        now = time.monotonic()
+        st.update(state=state, detail=detail, since=now, pending=None)
+        head, tail = text_for(state, detail) if state != "ouvindo" else ("", "")
+        img = pill_image(head, tail, look_for(state).color, WIN_W - 8) if head else None
+        # crossfade: fade the old label out (fast), then the new one in (slower)
+        st["pill_next"] = img
+        st["switching"] = True
+        st["pill_from"], st["pill_to"], st["pill_t0"] = float(st["pill_alpha"]), 0.0, now  # type: ignore[arg-type]
 
     def apply(msg: dict[str, object]) -> None:
         if "level" in msg:
             st["level"] = 0.6 * float(st["level"]) + 0.4 * float(msg["level"])  # type: ignore[arg-type]
             return
-        state = str(msg.get("state", "ouvindo"))
-        detail = str(msg.get("detail", ""))
+        state, detail = str(msg.get("state", "ouvindo")), str(msg.get("detail", ""))
         hold = MIN_HOLD.get(str(st["state"]), 0.0)
         urgent = state in ("confirmar", "parado", "erro", "executando")
         if not urgent and time.monotonic() - float(st["since"]) < hold:  # type: ignore[arg-type]
@@ -328,144 +305,169 @@ def run_overlay() -> None:
             return
         set_state(state, detail)
 
-    # ---- drag to move (position remembered between sessions)
-    def on_press(ev: "tk.Event") -> None:
-        if st["through"]:
+    def pill_step(now: float) -> None:
+        """Label crossfade: old one fades out fast, then the new one fades in (eased)."""
+        a0, a1 = float(st["pill_from"]), float(st["pill_to"])  # type: ignore[arg-type]
+        dur = PILL_ENTER if a1 > a0 else PILL_EXIT
+        k = 1.0 if (not animate or a0 == a1) else min(1.0, (now - float(st["pill_t0"])) / dur)  # type: ignore[arg-type]
+        ease = (1 - (1 - k) ** 3) if a1 > a0 else k ** 3
+        st["pill_alpha"] = a0 + (a1 - a0) * ease
+        if st["switching"] and k >= 1.0:  # fade-out finished: swap in the new label
+            st["switching"] = False
+            st["pill_img"] = st["pill_next"]
+            st["pill_next"] = None
+            if st["pill_img"] is not None:
+                st["pill_from"], st["pill_to"], st["pill_t0"] = 0.0, 1.0, now
+                st["pill_alpha"] = 0.0
+
+    def frame(now: float) -> Image.Image:
+        canvas = Image.new("RGBA", (WIN_W, WIN_H), (0, 0, 0, 0))
+        orb = render_orb(ORB, str(st["state"]), now - t0, float(st["level"]), animate)  # type: ignore[arg-type]
+        canvas.alpha_composite(orb, (ORB_CX - ORB // 2, ORB_CY - ORB // 2))
+        pill = st["pill_img"]
+        alpha = float(st["pill_alpha"])  # type: ignore[arg-type]
+        if pill is not None and alpha > 0.02:
+            p = pill.copy()  # type: ignore[union-attr]
+            if alpha < 0.99:
+                p.putalpha(p.getchannel("A").point(lambda v: int(v * alpha)))
+            px = max(0, min(ORB_CX - p.width // 2, WIN_W - p.width))
+            slide = int(6 * (1 - alpha))
+            canvas.alpha_composite(p, (px, PILL_Y - p.height // 2 + slide))
+        return canvas
+
+    hdc_screen = user32.GetDC(None)
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+    bmi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), WIN_W, -WIN_H, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = ctypes.c_void_p()
+    hbmp = gdi32.CreateDIBSection(hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+    gdi32.SelectObject(hdc_mem, hbmp)
+    blend = BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, per-pixel alpha
+    size = wintypes.SIZE(WIN_W, WIN_H)
+    src = wintypes.POINT(0, 0)
+
+    def push(img: Image.Image) -> None:
+        data = premultiplied_bgra(img)
+        ctypes.memmove(bits, data, len(data))
+        user32.UpdateLayeredWindow(hwnd_box[0], hdc_screen, None, ctypes.byref(size), hdc_mem,
+                                   ctypes.byref(src), 0, ctypes.byref(blend), 2)  # ULW_ALPHA
+
+    def update_hit_area() -> None:
+        """Only the orb catches the mouse, and only while Jarvis is idle."""
+        acting = str(st["state"]) in ("executando", "confirmar")
+        if st["moving"]:
+            set_click_through(False)
             return
-        st["drag"] = (ev.x_root - int(st["x"]), ev.y_root - int(st["y"]))  # type: ignore[arg-type]
-
-    def on_motion(ev: "tk.Event") -> None:
-        if st["drag"] is None:
+        if acting:
+            set_click_through(True)
             return
-        dx, dy = st["drag"]  # type: ignore[misc]
-        st["x"], st["y"] = ev.x_root - dx, ev.y_root - dy
-        clamp_pos()
-        place()
-
-    def on_release(_ev: "tk.Event") -> None:
-        if st["drag"] is not None:
-            st["drag"] = None
-            _save_pos(int(st["x"]), int(st["y"]))  # type: ignore[arg-type]
-
-    canvas.bind("<ButtonPress-1>", on_press)
-    canvas.bind("<B1-Motion>", on_motion)
-    canvas.bind("<ButtonRelease-1>", on_release)
-
-    def layout(pill: float) -> tuple[int, int, int, bool]:
-        """(window x, width, badge x inside window, pill on the right?)"""
-        _l, _t, r, _b = _work_area()
-        pw = int(round(pill))
-        right = int(st["x"]) + BOX + pw <= r  # type: ignore[arg-type]
-        if right or pw == 0:
-            return int(st["x"]), BOX + pw, 0, True  # type: ignore[arg-type]
-        return int(st["x"]) - pw, BOX + pw, pw, False  # type: ignore[arg-type]
-
-    def place() -> None:
-        wx, width, _bx, _right = layout(current_pill(time.monotonic()))
-        geom = (wx, int(st["y"]), width)  # type: ignore[arg-type]
-        if geom != st["geom"]:
-            st["geom"] = geom
-            canvas.config(width=width)
-            root.geometry(f"{width}x{BOX}+{wx}+{int(st['y'])}")  # type: ignore[arg-type]
-
-    def draw(now: float) -> None:
-        state = str(st["state"])
-        ring = RING.get(state, "#00e5ff")
-        pill = current_pill(now)
-        place()
-        _wx, width, bx, right = layout(pill)
-        canvas.delete("all")
-        cx, cy = bx + BOX // 2, BOX // 2
-        # pill (behind the emblem), sliding out of it
-        pw = int(round(pill))
-        if pw > 8:
-            h = 34
-            y0, y1 = cy - h // 2, cy + h // 2
-            x0, x1 = (cx, cx + BOX // 2 + pw) if right else (cx - BOX // 2 - pw, cx)
-            fill, border = "#0b1224", "#1f3a66"
-            cap = (x1 - h, x1) if right else (x0, x0 + h)          # rounded end away from the emblem
-            body = (x0, x1 - h // 2) if right else (x0 + h // 2, x1)
-            canvas.create_oval(cap[0], y0, cap[1], y1, fill=fill, outline=border)
-            canvas.create_rectangle(body[0], y0, body[1], y1, fill=fill, outline="")
-            canvas.create_line(body[0], y0, body[1], y0, fill=border)
-            canvas.create_line(body[0], y1, body[1], y1, fill=border)
-            if pill >= float(st["pill_to"]) - 0.5 and st["pill_to"]:
-                head, tail = st["pill_text"]  # type: ignore[misc]
-                tx = (cx + BOX // 2 + 10) if right else (x0 + 4)
-                canvas.create_text(tx, cy, text=head, anchor="w", fill="#eaf6ff", font=font)
-                if tail:
-                    canvas.create_text(tx + font.measure(head) + small.measure(" "), cy, text=tail, anchor="w", fill="#9fb3cc", font=small)
-        # state ring
-        rr = BADGE // 2 + 4
-        box = (cx - rr, cy - rr, cx + rr, cy + rr)
-        if state == "executando":
-            canvas.create_oval(*box, outline="#123058", width=3)
-            spin = (now * 360) % 360 if animate else 0  # constant rate -> linear
-            canvas.create_arc(*box, start=-spin, extent=110, style="arc", outline=ring, width=3)
-        elif state == "confirmar":
-            pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.1) if animate else 1.0
-            canvas.create_oval(*box, outline=ring if pulse > 0.45 else "#7a5a10", width=2 + int(2 * pulse))
-        elif state in ("conectando", "reconectando"):
-            for i in range(3):
-                a = (now * 3 if animate else 0) + i * 2.1
-                px, py = cx + rr * math.cos(a), cy + rr * math.sin(a)
-                canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill=ring, outline="")
-        elif state == "ouvindo":
-            lvl = float(st["level"])  # type: ignore[arg-type]
-            w = 1 + int(round(4 * lvl))  # the ring follows the voice
-            canvas.create_oval(*box, outline=ring if lvl > 0.08 else "#1d6f8c", width=w)
-        else:
-            canvas.create_oval(*box, outline=ring, width=3)
-        # emblem
-        if frames:
-            idx = 0
-            if animate and state not in ("parado", "erro"):
-                idx = int(float(st["phase"]) * len(frames)) % len(frames)  # type: ignore[arg-type]
-            canvas.create_image(cx, cy, image=frames[idx])
-        else:
-            canvas.create_oval(cx - 30, cy - 30, cx + 30, cy + 30, fill="#0b1224", outline=ring, width=2)
-        if state in ("parado", "erro"):
-            canvas.create_oval(cx + 14, cy + 14, cx + 32, cy + 32, fill=ring, outline="#0b1224", width=2)
-            canvas.create_text(cx + 23, cy + 23, text="■" if state == "parado" else "!", fill="#0b1224", font=small)
-        elif state == "confirmar":
-            canvas.create_oval(cx + 14, cy + 14, cx + 32, cy + 32, fill=ring, outline="#0b1224", width=2)
-            canvas.create_text(cx + 23, cy + 23, text="?", fill="#0b1224", font=font)
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd_box[0], ctypes.byref(r))
+        dx, dy = pt.x - (r.left + ORB_CX), pt.y - (r.top + ORB_CY)
+        set_click_through(dx * dx + dy * dy > GRAB_R * GRAB_R)
 
     def tick() -> None:
+        if parent_gone():
+            user32.DestroyWindow(hwnd_box[0])
+            return
         try:
             while True:
                 msg = inbox.get_nowait()
                 if msg.get("quit"):
-                    root.destroy()
+                    user32.DestroyWindow(hwnd_box[0])
                     return
                 apply(msg)
         except queue.Empty:
             pass
         now = time.monotonic()
         if st["pending"] and now - float(st["since"]) >= MIN_HOLD.get(str(st["state"]), 0.0):  # type: ignore[arg-type]
-            s, d = st["pending"]  # type: ignore[misc]
-            set_state(s, d)
-        loop = LOOP_SECONDS.get(str(st["state"]), 2.6)
-        st["phase"] = (float(st["phase"]) + (now - float(st["last"])) / loop) % 1.0  # type: ignore[arg-type]
-        st["last"] = now
-        st["level"] = float(st["level"]) * 0.85  # type: ignore[arg-type]
-        draw(now)
-        root.after(40, tick)
+            s_, d_ = st["pending"]  # type: ignore[misc]
+            set_state(s_, d_)
+        st["level"] = float(st["level"]) * 0.86  # type: ignore[arg-type]
+        pill_step(now)
+        update_hit_area()
+        push(frame(now))
 
-    retarget_pill()
-    place()
-    draw(time.monotonic())
-    root.update_idletasks()
-    try:
-        hwnd = int(root.wm_frame(), 16)
-        _apply_window_styles(hwnd)
-        st["hwnd"] = hwnd
-        st["through"] = False
-    except Exception:
-        pass
-    root.after(40, tick)
-    root.mainloop()
+    def wndproc(hwnd, msg, wparam, lparam):  # noqa: ANN001
+        try:
+            if msg == WM_TIMER:
+                tick()
+                return 0
+            if msg == WM_NCHITTEST:
+                return 2  # HTCAPTION: drag the orb with the native move loop
+            if msg == WM_MOUSEACTIVATE:
+                return 3  # MA_NOACTIVATE
+            if msg in (WM_NCLBUTTONDBLCLK, WM_NCRBUTTONUP):
+                return 0  # no maximize / system menu
+            if msg == WM_ENTERSIZEMOVE:
+                st["moving"] = True
+                return 0
+            if msg == WM_EXITSIZEMOVE:
+                st["moving"] = False
+                save_window_pos()
+                return 0
+            if msg == WM_DESTROY:
+                user32.PostQuitMessage(0)
+                return 0
+        except Exception:
+            if os.environ.get("JARVIS_OVERLAY_DEBUG") == "1":
+                import traceback
+
+                traceback.print_exc()
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    proc = WNDPROC(wndproc)
+    hinst = kernel32.GetModuleHandleW(None)
+    wc = WNDCLASSEXW()
+    wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+    wc.lpfnWndProc = proc
+    wc.hInstance = hinst
+    wc.lpszClassName = "JarvisOrb"
+    wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(32649))  # IDC_HAND
+    user32.RegisterClassExW(ctypes.byref(wc))
+    area = work_area()
+    pos = _load_pos() or (area[2] - WIN_W, area[3] - WIN_H)
+    x, y = clamp_window(pos[0], pos[1], area)
+    dbg = os.environ.get("JARVIS_OVERLAY_DEBUG") == "1"
+    ex = 0x80 | 0x08000000 | 0x8  # TOOLWINDOW | NOACTIVATE | TOPMOST (LAYERED added below)
+    hwnd = user32.CreateWindowExW(ex, "JarvisOrb", "", 0x80000000, x, y, WIN_W, WIN_H, None, None, hinst, None)
+    hwnd_box[0] = hwnd
+    # Capture exclusion must be set BEFORE the window becomes layered (Windows refuses it after).
+    if os.environ.get("JARVIS_OVERLAY_CAPTURABLE") != "1":  # only for taking a preview picture
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        ok_aff = user32.SetWindowDisplayAffinity(hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE (Win10 2004+)
+        if dbg:
+            print("affinity", ok_aff, file=sys.stderr, flush=True)
+    user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | 0x80000)  # WS_EX_LAYERED
+    if os.environ.get("JARVIS_OVERLAY_DEBUG") == "1":
+        print(round(time.monotonic() - t0, 2), "hwnd", hwnd, "err", kernel32.GetLastError(), file=sys.stderr, flush=True)
+    set_state("conectando", "")
+    if dbg:
+        print(round(time.monotonic() - t0, 2), "state", file=sys.stderr, flush=True)
+    first = frame(time.monotonic())
+    if dbg:
+        print(round(time.monotonic() - t0, 2), "frame", file=sys.stderr, flush=True)
+    push(first)
+    if dbg:
+        print(round(time.monotonic() - t0, 2), "push", file=sys.stderr, flush=True)
+    user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (may be ignored for a console-less child...)
+    # ...so show it explicitly too: topmost, no activation.
+    ok = user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+    if os.environ.get("JARVIS_OVERLAY_DEBUG") == "1":
+        print(round(time.monotonic() - t0, 2), "setwindowpos", ok, kernel32.GetLastError(), "visible", user32.IsWindowVisible(hwnd), file=sys.stderr, flush=True)
+    user32.SetTimer(hwnd, 1, FRAME_MS, None)
+    msg = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
 
 
 if __name__ == "__main__":
-    run_overlay()
+    pid: Optional[int] = None
+    if "--parent-pid" in sys.argv:
+        try:
+            pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
+        except (IndexError, ValueError):
+            pid = None
+    run_overlay(pid)

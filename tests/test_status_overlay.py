@@ -9,6 +9,8 @@ from google.genai import types
 
 from src.models import AgentAction, TaskRunResult
 from src.status_overlay import StatusIndicator
+
+_REAL_START = StatusIndicator.start  # conftest replaces start() with a no-op during tests
 from src.voice import ConfirmationGate, VoiceAssistant, _status_text
 from tests.test_phase1_voice_stability import (
     _FakeMonitor,
@@ -128,3 +130,68 @@ def test_voice_falls_back_to_reserve_model_after_three_failed_connects() -> None
         asyncio.run(assistant.run())
     assert tried[:3] == ["gemini-live-1"] * 3
     assert tried[3:] and set(tried[3:]) == {v.FALLBACK_VOICE_MODEL}
+
+
+def test_orb_renders_every_state_with_transparent_corners() -> None:
+    from src.orb import LOOKS, pill_image, premultiplied_bgra, render_orb
+
+    for state in LOOKS:
+        img = render_orb(150, state, 1.3, level=0.7)
+        assert img.size == (150, 150)
+        assert img.getpixel((0, 0))[3] == 0  # corners stay see-through (click-through)
+        assert img.getpixel((75, 75))[3] == 255  # the core is solid
+        assert len(premultiplied_bgra(img)) == 150 * 150 * 4
+    assert pill_image("", "", (0, 0, 0), 200) is None
+    label = pill_image("Executando:", "x" * 200, (0, 229, 255), 290)
+    assert label is not None and label.width <= 290  # long text is shortened, never overflows
+
+
+def test_orb_waves_follow_the_voice_level() -> None:
+    from PIL import ImageChops
+
+    from src.orb import render_orb
+
+    quiet = render_orb(150, "ouvindo", 0.5, level=0.0)
+    loud = render_orb(150, "ouvindo", 0.5, level=1.0)
+    assert ImageChops.difference(quiet, loud).getbbox() is not None
+
+
+def test_orb_window_stays_on_screen() -> None:
+    from src.status_overlay import WIN_H, WIN_W, clamp_window, text_for
+
+    area = (0, 0, 1366, 728)
+    assert clamp_window(5000, 5000, area) == (1366 - WIN_W, 728 - WIN_H)
+    assert clamp_window(-300, -300, area) == (0, 0)
+    assert text_for("ouvindo", "qualquer") == ("Jarvis ouvindo", "")
+    head, tail = text_for("executando", "abre a calculadora")
+    assert head == "Executando:" and tail == "abre a calculadora"
+
+
+def test_indicator_passes_parent_pid_so_orb_dies_with_voice() -> None:
+    import os
+    from unittest.mock import MagicMock
+
+    ind = StatusIndicator()
+    ind.enabled = True
+    with patch("subprocess.Popen", return_value=MagicMock()) as popen:
+        _REAL_START(ind)
+    args = popen.call_args[0][0]
+    assert args[args.index("--parent-pid") + 1] == str(os.getpid())
+    ind.close()
+
+
+def test_console_close_stops_running_task_and_orb() -> None:
+    import ctypes
+    import sys
+
+    if sys.platform != "win32":
+        return
+    assistant = VoiceAssistant(task_runner=lambda *a: TaskRunResult(exit_code=0, success=True, steps_used=0, summary=""), api_key="k")
+    ev = threading.Event()
+    assistant._active_runs.add(ev)
+    closed: list[bool] = []
+    assistant.status.close = lambda: closed.append(True)  # type: ignore[method-assign]
+    with patch.object(ctypes.windll.kernel32, "SetConsoleCtrlHandler", return_value=1):
+        assistant._install_console_close_handler()
+    assert assistant._console_handler(2) is False  # CTRL_CLOSE_EVENT: Windows still ends the process
+    assert ev.is_set() and closed == [True]

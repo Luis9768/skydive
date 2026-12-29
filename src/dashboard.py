@@ -291,7 +291,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
     if server is None:
         raise SystemExit("Nenhuma porta livre entre 8765 e 8774.")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"Painel do Skydive em {url}  (Ctrl+C para fechar)")
+    print(f"Painel do Jarvis em {url}  (Ctrl+C para fechar)")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
@@ -303,7 +303,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Painel local de consumo do Skydive")
+    ap = argparse.ArgumentParser(description="Painel local de consumo do Jarvis")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
