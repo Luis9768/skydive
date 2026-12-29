@@ -1,0 +1,105 @@
+"""Floating status indicator: client safety and voice-state transitions (no window is spawned)."""
+
+import threading
+import time
+from typing import Any
+from unittest.mock import patch
+
+from google.genai import types
+
+from src.models import AgentAction, TaskRunResult
+from src.status_overlay import StatusIndicator
+from src.voice import ConfirmationGate, VoiceAssistant, _status_text
+from tests.test_phase1_voice_stability import (
+    _FakeMonitor,
+    _FakeSession,
+    _call,
+    _run_fake_session,
+    _tool_msg,
+    _wait_until,
+)
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.states: list[tuple[str, str]] = []
+
+    def set(self, state: str, detail: str = "") -> None:
+        self.states.append((state, detail))
+
+    def level(self, value: float) -> None:
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_indicator_is_inert_and_safe_when_not_started() -> None:
+    ind = StatusIndicator()
+    ind.set("ouvindo")
+    ind.level(0.5)
+    ind.close()  # nothing running: must not raise
+
+
+def test_indicator_deduplicates_and_drops_when_queue_full() -> None:
+    ind = StatusIndicator()
+    sent: list[Any] = []
+    ind._proc = object()  # type: ignore[assignment]  # pretend it is running
+    with patch.object(ind, "_put", side_effect=sent.append):
+        ind.set("ouvindo")
+        ind.set("ouvindo")
+        ind.set("executando", "abrir   a calculadora")
+    assert sent == [{"state": "ouvindo", "detail": ""}, {"state": "executando", "detail": "abrir a calculadora"}]
+    ind2 = StatusIndicator()
+    ind2._proc = object()  # type: ignore[assignment]
+    for _ in range(200):  # writer not running: queue fills, set() must still return at once
+        ind2._last = None
+        ind2.set("ouvindo")
+
+
+def test_status_text_is_friendly() -> None:
+    fc = lambda name, **a: types.FunctionCall(name=name, args=a)  # noqa: E731
+    assert _status_text(fc("quick_action", action="hotkey", keys=["ctrl", "t"])) == "atalho ctrl+t"
+    assert _status_text(fc("quick_action", action="scroll", scroll_amount=-7)) == "rolando a tela"
+    assert _status_text(fc("quick_action", action="focus_window", window_title="chrome da direita")) == "janela chrome da direita"
+    assert _status_text(fc("open_app_or_url", target="calculadora")) == "abrindo calculadora"
+    assert _status_text(fc("system_volume", percent=30)) == "ajustando o volume"
+
+
+def test_confirmation_gate_reports_open_and_close() -> None:
+    gate = ConfirmationGate(timeout=5, notify=False)
+    seen: list[Any] = []
+    gate.on_change = seen.append
+    result: list[bool] = []
+    t = threading.Thread(target=lambda: result.append(gate.request(AgentAction(thought="x", action="wait"), "Enviar para Ana", _FakeMonitor())))
+    t.start()
+    deadline = time.monotonic() + 2
+    while gate.pending_description is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    gate.resolve(True)
+    t.join(2)
+    assert result == [True]
+    assert seen == ["Enviar para Ana", None]
+
+
+def test_voice_states_follow_a_visual_task() -> None:
+    def runner(goal: str, cancel_event: threading.Event, confirm: Any) -> TaskRunResult:
+        return TaskRunResult(exit_code=0, success=True, steps_used=1, summary="ok")
+
+    assistant = VoiceAssistant(task_runner=runner, api_key="k")
+    rec = _Recorder()
+    assistant.status = rec  # type: ignore[assignment]
+    session = _FakeSession(
+        [
+            _tool_msg(_call("a", "execute_computer_task", goal="abrir a calculadora")),
+            _wait_until(lambda s: "a" in set(s.sent_ids())),
+        ]
+    )
+    _run_fake_session(assistant, session)
+    assert rec.states[0] == ("ouvindo", "")
+    assert ("executando", "abrir a calculadora") in rec.states
+    after = rec.states[rec.states.index(("executando", "abrir a calculadora")) + 1 :]
+    assert ("ouvindo", "") in after

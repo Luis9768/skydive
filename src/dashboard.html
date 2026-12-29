@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skydive · Consumo e comportamento</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --border: #e4e4e0;
+    --grid: #ececea;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;  /* Visão */
+    --series-2: #f47230;  /* Voz */
+    --series-3: #00b894;  /* Zoom */
+    --good: #0aac23;
+    --critical: #dc3c3d;
+    --warning: #fbb315;
+    --chip: #efefef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #111111;
+      --surface-1: #191919;
+      --border: #2c2c2c;
+      --grid: #262626;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+      --chip: #2a2a2a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root {
+    min-height: 100vh; background: var(--page); color: var(--text-primary);
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif; padding: 24px 28px 48px;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 24px; margin-bottom: 18px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  .sub { color: var(--text-secondary); font-size: 13px; }
+  .filters { margin-left: auto; display: flex; gap: 4px; background: var(--chip); padding: 3px; border-radius: 8px; }
+  .filters button {
+    border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px;
+    padding: 5px 12px; border-radius: 6px; cursor: pointer;
+  }
+  .filters button[aria-pressed="true"] { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .kpi .label { color: var(--text-secondary); font-size: 12.5px; }
+  .kpi .value { white-space: nowrap; font-size: 26px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  h2 { font-size: 14.5px; font-weight: 600; margin: 0 0 2px; }
+  .card .desc { color: var(--text-secondary); font-size: 12.5px; margin-bottom: 10px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .legend i.dash { height: 0; border-top: 2px dashed var(--series-1); border-radius: 0; width: 14px; vertical-align: 3px; }
+  .legend i.solid { height: 0; border-top: 2px solid var(--series-1); border-radius: 0; width: 14px; vertical-align: 3px; }
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { fill: var(--text-secondary); font-size: 11px; font-family: inherit; }
+  .tip {
+    position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; z-index: 10; min-width: 150px;
+  }
+  .tip b { display: block; margin-bottom: 4px; }
+  .tip .row { display: flex; justify-content: space-between; gap: 14px; font-variant-numeric: tabular-nums; }
+  .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--text-secondary); font-weight: 500; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; font-variant-numeric: tabular-nums; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .tw { overflow-x: auto; }
+  td.nowrap { white-space: nowrap; }
+  .goal { max-width: 520px; }
+  .status { white-space: nowrap; font-weight: 500; }
+  .status.ok { color: var(--good); }
+  .status.falhou { color: var(--critical); }
+  .status.cancelada, .status.andamento { color: var(--text-secondary); }
+  .bars .row { display: grid; grid-template-columns: minmax(160px, 1.3fr) 2fr 70px; gap: 10px; align-items: center; margin: 7px 0; font-size: 13px; }
+  .bars .track { height: 12px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+  .bars .fill { height: 100%; border-radius: 4px; }
+  .bars .v { text-align: right; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--text-secondary); font-size: 13px; padding: 18px 0; }
+  details { margin-top: 8px; font-size: 12.5px; color: var(--text-secondary); }
+  details summary { cursor: pointer; }
+  .foot { color: var(--text-secondary); font-size: 12px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>Skydive · Consumo e comportamento</h1>
+    <span class="sub" id="updated">carregando…</span>
+    <div class="filters" role="group" aria-label="Período">
+      <button data-range="hoje">Hoje</button>
+      <button data-range="24h" aria-pressed="true">24 horas</button>
+      <button data-range="7d">7 dias</button>
+      <button data-range="30d">30 dias</button>
+    </div>
+  </header>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Tokens gastos ao longo do tempo</h2>
+      <div class="desc">Quanto cada parte do Skydive consumiu em cada período.</div>
+      <div class="legend">
+        <span><i style="background:var(--series-1)"></i>Visão (cliques)</span>
+        <span><i style="background:var(--series-2)"></i>Voz (Live)</span>
+        <span><i style="background:var(--series-3)"></i>Zoom de mira</span>
+      </div>
+      <div id="chart-tokens"></div>
+      <details><summary>Ver como tabela</summary><div id="table-tokens"></div></details>
+    </div>
+    <div class="card">
+      <h2>Tempo de resposta do Google (visão)</h2>
+      <div class="desc">Quanto o modelo leva para decidir cada passo. Mediana = o normal; p95 = os piores 5%.</div>
+      <div class="legend">
+        <span><i class="solid"></i>Mediana</span>
+        <span><i class="dash"></i>p95 (pior caso)</span>
+      </div>
+      <div id="chart-latency"></div>
+      <details><summary>Ver como tabela</summary><div id="table-latency"></div></details>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Para onde vai o custo</h2>
+      <div class="desc">Custo estimado pela tabela paga do Google (no plano gratuito, sai de graça).</div>
+      <div class="bars" id="cost-parts"></div>
+    </div>
+    <div class="card">
+      <h2>Erros do Google</h2>
+      <div class="desc">Falhas por tipo. O Skydive troca de modelo e tenta de novo sozinho.</div>
+      <div class="bars" id="errors"></div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
+    <h2>Modelos</h2>
+    <div class="desc">Como cada modelo está se comportando.</div>
+    <div id="models"></div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
+    <h2>Comandos de voz</h2>
+    <div class="desc">O que a voz mandou fazer e quanto cada tipo levou do pedido ao resultado.</div>
+    <div id="tools"></div>
+  </section>
+
+  <section class="card">
+    <h2>Últimas tarefas</h2>
+    <div class="desc">Tarefas visuais (as que olham a tela), mais recentes primeiro.</div>
+    <div id="tasks"></div>
+  </section>
+
+  <div class="foot">
+    Dados locais em <code>.skydive_metrics.db</code>. Atualiza a cada 10 s. Preços (US$ por 1 milhão de tokens) em <code>pricing.json</code>.
+  </div>
+  <div class="tip" id="tip"></div>
+</div>
+
+<script>
+const fmtInt = n => (n ?? 0).toLocaleString("pt-BR");
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toLocaleString("pt-BR", {maximumFractionDigits: 2}) + " mi"
+  : n >= 1e3 ? (n / 1e3).toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " mil" : fmtInt(n);
+const fmtUsd = n => "US$ " + (n ?? 0).toLocaleString("pt-BR", {minimumFractionDigits: n < 1 ? 4 : 2, maximumFractionDigits: n < 1 ? 4 : 2});
+const fmtS = ms => ms == null ? "–" : (ms / 1000).toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " s";
+const fmtPct = p => p == null ? "–" : p.toLocaleString("pt-BR", {maximumFractionDigits: 1}) + "%";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const css = v => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+
+let range = "24h";
+const tip = document.getElementById("tip");
+function showTip(ev, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = ev.clientY - h - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+
+function axisLabels(series, W, padL, plotW) {
+  const n = series.length, every = Math.ceil(n / 8);
+  return series.map((s, i) => i % every ? "" :
+    `<text x="${padL + (i + .5) * plotW / n}" y="${H_ - 4}" text-anchor="middle">${esc(s.label)}</text>`).join("");
+}
+const H_ = 220;
+
+function stackedTokens(el, series) {
+  const W = el.clientWidth || 600, H = H_, padL = 52, padB = 22, padT = 8;
+  const plotW = W - padL - 8, plotH = H - padB - padT;
+  const keys = [["visao", "--series-1", "Visão"], ["voz", "--series-2", "Voz"], ["zoom", "--series-3", "Zoom"]];
+  const max = niceMax(Math.max(...series.map(s => s.visao + s.voz + s.zoom), 0));
+  const n = series.length, slot = plotW / n, bw = Math.max(3, Math.min(28, slot * .62));
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + plotH - i * plotH / 4;
+    g += `<line x1="${padL}" x2="${W - 8}" y1="${y}" y2="${y}" stroke="${css("--grid")}"/>` +
+         `<text x="${padL - 6}" y="${y + 4}" text-anchor="end">${fmtTok(max * i / 4)}</text>`;
+  }
+  let bars = "";
+  series.forEach((s, i) => {
+    const x = padL + i * slot + (slot - bw) / 2;
+    let y = padT + plotH;
+    const present = keys.filter(([k]) => s[k] > 0);
+    present.forEach(([k, c], j) => {
+      const h = s[k] / max * plotH;
+      const top = j === present.length - 1;
+      const hh = Math.max(0, h - (j > 0 ? 2 : 0));       // 2px surface gap between segments
+      const yy = y - h;
+      const r = top ? Math.min(4, hh / 2, bw / 2) : 0;
+      bars += `<path d="M${x},${yy + hh}V${yy + r}${r ? `Q${x},${yy} ${x + r},${yy}` : ""}H${x + bw - r}${r ? `Q${x + bw},${yy} ${x + bw},${yy + r}` : ""}V${yy + hh}Z" fill="${css(c)}"/>`;
+      y -= h;
+    });
+    bars += `<rect x="${padL + i * slot}" y="${padT}" width="${slot}" height="${plotH}" fill="transparent" data-i="${i}"/>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${bars}${axisLabels(series, W, padL, plotW)}</svg>`;
+  el.querySelectorAll("rect[data-i]").forEach(r => {
+    r.addEventListener("mousemove", ev => {
+      const s = series[+r.dataset.i];
+      showTip(ev, `<b>${esc(s.label)}</b>` + keys.map(([k, c, l]) =>
+        `<div class="row"><span><i style="background:${css(c)}"></i>${l}</span><span>${fmtInt(s[k])}</span></div>`).join("") +
+        `<div class="row"><span>Custo</span><span>${fmtUsd(s.cost)}</span></div>`);
+    });
+    r.addEventListener("mouseleave", hideTip);
+  });
+  document.getElementById("table-tokens").innerHTML = table(
+    ["Período", "Visão", "Voz", "Zoom", "Custo"],
+    series.filter(s => s.visao + s.voz + s.zoom > 0).map(s => [s.label, fmtInt(s.visao), fmtInt(s.voz), fmtInt(s.zoom), fmtUsd(s.cost)]),
+    [false, true, true, true, true]);
+}
+
+function latencyChart(el, series) {
+  const W = el.clientWidth || 600, H = H_, padL = 52, padB = 22, padT = 8;
+  const plotW = W - padL - 8, plotH = H - padB - padT;
+  const max = niceMax(Math.max(...series.map(s => s.p95 || 0), 1000));
+  const n = series.length, slot = plotW / n;
+  const X = i => padL + (i + .5) * slot, Y = v => padT + plotH - v / max * plotH;
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + plotH - i * plotH / 4;
+    g += `<line x1="${padL}" x2="${W - 8}" y1="${y}" y2="${y}" stroke="${css("--grid")}"/>` +
+         `<text x="${padL - 6}" y="${y + 4}" text-anchor="end">${fmtS(max * i / 4)}</text>`;
+  }
+  const line = (key, dash) => {
+    let d = "", pen = false;
+    series.forEach((s, i) => { if (s[key] == null) { pen = false; return; } d += (pen ? "L" : "M") + X(i) + "," + Y(s[key]); pen = true; });
+    const dots = series.map((s, i) => s[key] == null ? "" :
+      `<circle cx="${X(i)}" cy="${Y(s[key])}" r="4" fill="${css("--series-1")}" stroke="${css("--surface-1")}" stroke-width="2" ${dash ? 'fill-opacity="0.5"' : ""}/>`).join("");
+    return `<path d="${d}" fill="none" stroke="${css("--series-1")}" stroke-width="2" ${dash ? 'stroke-dasharray="5 4"' : ""}/>` + dots;
+  };
+  const has = series.some(s => s.p50 != null);
+  const hits = series.map((s, i) => `<rect x="${padL + i * slot}" y="${padT}" width="${slot}" height="${plotH}" fill="transparent" data-i="${i}"/>`).join("");
+  el.innerHTML = has ? `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${line("p95", true)}${line("p50", false)}${hits}${axisLabels(series, W, padL, plotW)}</svg>`
+    : `<div class="empty">Ainda sem chamadas de visão neste período.</div>`;
+  el.querySelectorAll("rect[data-i]").forEach(r => {
+    r.addEventListener("mousemove", ev => {
+      const s = series[+r.dataset.i];
+      showTip(ev, `<b>${esc(s.label)}</b>
+        <div class="row"><span>Mediana</span><span>${fmtS(s.p50)}</span></div>
+        <div class="row"><span>p95</span><span>${fmtS(s.p95)}</span></div>
+        <div class="row"><span>Chamadas</span><span>${fmtInt(s.calls)}</span></div>
+        <div class="row"><span>Erros</span><span>${fmtInt(s.errors)}</span></div>`);
+    });
+    r.addEventListener("mouseleave", hideTip);
+  });
+  document.getElementById("table-latency").innerHTML = table(
+    ["Período", "Mediana", "p95", "Chamadas", "Erros"],
+    series.filter(s => s.calls).map(s => [s.label, fmtS(s.p50), fmtS(s.p95), fmtInt(s.calls), fmtInt(s.errors)]),
+    [false, true, true, true, true]);
+}
+
+function barList(el, rows, valueFmt, color, emptyMsg) {
+  if (!rows.length) { el.innerHTML = `<div class="empty">${emptyMsg}</div>`; return; }
+  const max = Math.max(...rows.map(r => r.v));
+  el.innerHTML = rows.map(r => `<div class="row"><span>${esc(r.label)}</span>
+    <div class="track"><div class="fill" style="width:${Math.max(2, r.v / max * 100)}%;background:${color}"></div></div>
+    <span class="v">${valueFmt(r.v)}</span></div>`).join("");
+}
+
+function table(head, rows, num) {
+  if (!rows.length) return `<div class="empty">Nada neste período.</div>`;
+  return `<div class="tw"><table><thead><tr>${head.map((h, i) => `<th class="${num[i] ? "num" : ""}">${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${num[i] ? "num" : ""}">${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function kpi(label, value, note) {
+  return `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="note">${note || "&nbsp;"}</div></div>`;
+}
+
+async function load() {
+  try {
+    const r = await fetch(`/api/stats?range=${range}`, {cache: "no-store"});
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    const k = d.kpi;
+    document.getElementById("updated").textContent = `atualizado ${d.generated_at}`;
+    document.getElementById("kpis").innerHTML =
+      kpi("Tokens gastos", fmtTok(k.tokens), `${fmtInt(k.voice_turns)} turnos de voz`) +
+      kpi("Custo estimado", fmtUsd(k.cost_usd), "pela tabela paga do Google") +
+      kpi("Chamadas ao Google (visão)", fmtInt(k.google_calls), k.error_pct == null ? "" : `${fmtPct(k.error_pct)} com erro`) +
+      kpi("Resposta do modelo", fmtS(k.vision_p50), k.vision_p95 == null ? "mediana por passo" : `mediana · pior caso ${fmtS(k.vision_p95)}`) +
+      kpi("Tarefas concluídas", k.tasks_ok_pct == null ? "–" : fmtPct(k.tasks_ok_pct), `${fmtInt(k.tasks)} tarefas` + (k.task_median_s ? ` · ${k.task_median_s.toLocaleString("pt-BR")} s cada` : "")) +
+      kpi("Comandos de voz", fmtInt(k.voice_commands), "");
+    stackedTokens(document.getElementById("chart-tokens"), d.series);
+    latencyChart(document.getElementById("chart-latency"), d.series);
+    barList(document.getElementById("cost-parts"), d.cost_parts.map(c => ({label: c.label, v: c.usd})), fmtUsd, css("--series-1"), "Sem custo neste período.");
+    barList(document.getElementById("errors"), d.errors.map(e => ({label: "⚠ " + e.label, v: e.n})), fmtInt, css("--critical"), "✓ Nenhum erro neste período.");
+    document.getElementById("models").innerHTML = table(
+      ["Modelo", "Usado em", "Chamadas", "Sucesso", "Mediana", "p95", "Tokens", "Custo"],
+      d.models.map(m => [`<span style="white-space:nowrap">${esc(m.model)}</span>`, esc(m.sources), fmtInt(m.calls), fmtPct(m.ok_pct), fmtS(m.p50), fmtS(m.p95), fmtTok(m.tokens), m.priced ? fmtUsd(m.cost) : "sem preço"]),
+      [false, false, true, true, true, true, true, true]);
+    document.getElementById("tools").innerHTML = table(
+      ["Comando", "Vezes", "Deu certo", "Cancelados", "Tempo (mediana)"],
+      d.tools.map(t => [esc(t.tool), fmtInt(t.n), fmtPct(t.ok_pct), fmtInt(t.cancelled), fmtS(t.p50)]),
+      [false, true, true, true, true]);
+    const st = {ok: "✔ concluída", falhou: "✖ falhou", cancelada: "■ cancelada", andamento: "… em andamento"};
+    document.getElementById("tasks").innerHTML = table(
+      ["Quando", "Origem", "Pedido", "Passos", "Duração", "Resultado"],
+      d.tasks.map(t => [t.when, t.origin === "voz" ? "voz" : "terminal", `<div class="goal" title="${esc(t.summary)}">${esc(t.goal)}</div>`,
+        t.steps ?? "–", t.seconds == null ? "–" : t.seconds.toLocaleString("pt-BR") + " s",
+        `<span class="status ${t.status}">${st[t.status]}</span>`]),
+      [false, false, false, true, true, false]);
+  } catch (e) {
+    document.getElementById("updated").textContent = "sem conexão com o Skydive (" + e.message + ")";
+  }
+}
+
+document.querySelectorAll(".filters button").forEach(b => b.addEventListener("click", () => {
+  range = b.dataset.range;
+  document.querySelectorAll(".filters button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  load();
+}));
+addEventListener("resize", () => load());
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

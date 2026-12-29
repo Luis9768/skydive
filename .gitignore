@@ -1,0 +1,15 @@
+# Segredos: a chave do Gemini fica só no seu PC
+.env
+
+# Dados locais (memória do PC, histórico de uso e pedidos de voz)
+*.db
+*.db-journal
+
+# Ambiente Python e caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Prévia tirada da tela do PC (fica só local)
+assets/indicador_estados.png
