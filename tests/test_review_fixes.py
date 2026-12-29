@@ -210,7 +210,12 @@ def test_go_away_waits_for_running_task_before_reconnecting() -> None:
             _wait_until(lambda s: "t" in s.sent_ids(), timeout=5),
         ]
     )
-    _run_fake_session(assistant, session)
+    # Once the task is answered, the go_away reconnect (ConnectionError) and the end of this
+    # script race each other; both are correct endings. What matters: the task was not killed.
+    try:
+        _run_fake_session(assistant, session)
+    except ConnectionError:
+        pass
     assert session.by_id("t").response["ok"] is True  # task finished, not killed by go_away
     assert _parse_seconds("50s", 1.0) == 50.0 and _parse_seconds(None, 7.0) == 7.0
 

@@ -67,3 +67,25 @@ def test_open_profile_focuses_open_window_instead_of_new_one(tmp_path) -> None:
         ok, msg = open_profile("Pedro")
     assert ok and "para frente" in msg
     popen.assert_not_called()
+
+
+def test_url_in_open_profile_goes_to_a_new_tab_of_that_window(tmp_path) -> None:
+    ps = _state(tmp_path)
+    with patch("src.chrome_profiles.list_profiles", return_value=ps), \
+         patch("src.chrome_profiles._focus_existing", return_value=True), \
+         patch("src.app_launcher.browser_navigate", return_value="ok") as nav, \
+         patch("src.chrome_profiles.subprocess.Popen") as popen:
+        ok, msg = open_profile("Ana", "https://mail.google.com/mail/u/0/#search/x")
+    assert ok and "nova guia" in msg
+    nav.assert_called_once_with("https://mail.google.com/mail/u/0/#search/x", new_tab=True)
+    popen.assert_not_called()
+
+
+def test_search_urls_for_common_sites() -> None:
+    from src.app_launcher import search_url
+
+    assert search_url("e-mail", "from:ana termos de responsabilidade") == \
+        "https://mail.google.com/mail/u/0/#search/from%3Aana+termos+de+responsabilidade"
+    assert search_url("youtube", "receita de bolo") == "https://www.youtube.com/results?search_query=receita+de+bolo"
+    assert search_url("mercado livre", "Fone Bluetooth") == "https://lista.mercadolivre.com.br/fone-bluetooth"
+    assert search_url("site-desconhecido", "x y").startswith("https://www.google.com/search?q=x+y")

@@ -18,7 +18,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from src.agent import DEFAULT_MODEL
-from src.app_launcher import browser_navigate, open_app_or_url_locally, prewarm_caches
+from src.app_launcher import browser_navigate, open_app_or_url_locally, prewarm_caches, search_url
 from src.executor import EmergencyStopMonitor, actuation, execute_action
 from src.memory import EpisodicMemory
 from src.models import AgentAction, TaskRunResult
@@ -52,7 +52,7 @@ ORPHAN_GRACE_SECONDS = 5.0
 # kept below their 10s asyncio timeout so a reported failure can never fire late.
 FAST_LOCK_TIMEOUT_SECONDS = 8.0
 
-FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile"}
+FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile", "search_site"}
 VISUAL_TOOLS = {"execute_computer_task"}
 CONTROL_TOOLS = {"stop_current_task", "confirm_pending_action"}
 
@@ -70,6 +70,7 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título).
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
+   - `search_site`: PESQUISAR dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
    - `open_chrome_profile`: entrar/abrir/trocar para um perfil do Google Chrome (direto, sem tela de escolha).
    - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar em um link na página, preencher campos sem atalho).
    - `stop_current_task`: interrompe imediatamente qualquer tarefa visual em andamento.
@@ -83,6 +84,21 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
 - "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
 - Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
 - O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
+
+### Pedidos com VÁRIAS ETAPAS (faça TODAS, nunca pare no meio)
+- Um pedido pode ter várias partes ("entra no e-mail E pesquisa o que a Ana mandou sobre X E abre o primeiro").
+  Antes de agir, separe as etapas e faça TODAS, em ordem. Abrir o site é só a primeira etapa.
+- Assim que uma ferramenta voltar ok, chame IMEDIATAMENTE a próxima etapa, sem esperar nova ordem.
+- Junte etapas quando der: "entra no e-mail e pesquisa X" = UMA chamada `search_site` (site=gmail),
+  não abra o Gmail antes. "No YouTube pesquisa X" = `search_site` (site=youtube).
+- Pesquisa num perfil do Chrome ("no Gmail do trabalho procura X") = UMA chamada `search_site` com
+  `profile`; NÃO chame open_chrome_profile antes.
+- Etapas que precisam olhar a tela depois da pesquisa (abrir o primeiro resultado, ler o e-mail, clicar
+  em algo) = UM `execute_computer_task` com a descrição completa do que falta.
+- Exemplo: "entra no e-mail e vê o que a Ana mandou sobre termos de responsabilidade" →
+  1) `search_site` site=gmail query="from:ana termos de responsabilidade";
+  2) `execute_computer_task` goal="Na lista de resultados do Gmail, abrir o e-mail mais recente da Ana sobre termos de responsabilidade".
+- Se uma etapa falhar, tente outro caminho para ela; não desista do pedido inteiro.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -122,6 +138,7 @@ VOICE_SPOKEN_INSTRUCTION = """Você é o Jarvis, um assistente de voz local em p
 Seja direto e natural, com respostas curtas.
 Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 - `browser_navigate`: abrir sites ou buscas no navegador já aberto.
+- `search_site`: pesquisar dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
 - `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]; próxima guia / guia do lado = ["ctrl", "tab"]; guia anterior = ["ctrl", "shift", "tab"]), rolagem e foco/minimizar/maximizar janelas.
 - `system_volume`: volume exato do Windows (percent, delta ou mute).
 - `open_app_or_url`: abrir qualquer aplicativo, item da Área de Trabalho ou site.
@@ -139,6 +156,21 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
 - "vai pra guia do YouTube/Gmail" (pelo nome do site) → `execute_computer_task` clicando na guia com esse nome.
 - Nomes de tecla válidos: "tab", "pagedown", "pageup", "left", "right", "up", "down", "enter", "esc", "f5" (sem "_").
 - O resultado diz em qual janela o atalho caiu; se não for o navegador, foque o navegador com `focus_window` e repita.
+
+### Pedidos com VÁRIAS ETAPAS (faça TODAS, nunca pare no meio)
+- Um pedido pode ter várias partes ("entra no e-mail E pesquisa o que a Ana mandou sobre X E abre o primeiro").
+  Antes de agir, separe as etapas e faça TODAS, em ordem. Abrir o site é só a primeira etapa.
+- Assim que uma ferramenta voltar ok, chame IMEDIATAMENTE a próxima etapa, sem esperar nova ordem.
+- Junte etapas quando der: "entra no e-mail e pesquisa X" = UMA chamada `search_site` (site=gmail),
+  não abra o Gmail antes. "No YouTube pesquisa X" = `search_site` (site=youtube).
+- Pesquisa num perfil do Chrome ("no Gmail do trabalho procura X") = UMA chamada `search_site` com
+  `profile`; NÃO chame open_chrome_profile antes.
+- Etapas que precisam olhar a tela depois da pesquisa (abrir o primeiro resultado, ler o e-mail, clicar
+  em algo) = UM `execute_computer_task` com a descrição completa do que falta.
+- Exemplo: "entra no e-mail e vê o que a Ana mandou sobre termos de responsabilidade" →
+  1) `search_site` site=gmail query="from:ana termos de responsabilidade";
+  2) `execute_computer_task` goal="Na lista de resultados do Gmail, abrir o e-mail mais recente da Ana sobre termos de responsabilidade".
+- Se uma etapa falhar, tente outro caminho para ela; não desista do pedido inteiro.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -273,6 +305,38 @@ def _build_tools() -> list[types.Tool]:
                                 description="True para mudo, False para reativar o som.",
                             ),
                         },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="search_site",
+                    description=(
+                        "PESQUISA direto dentro de um site, abrindo a página de resultados em <1s, sem visão: "
+                        "e-mails no Gmail, vídeos no YouTube, Google, imagens, arquivos no Drive, lugares no Maps, "
+                        "produtos no Mercado Livre. Use no lugar de abrir o site e digitar na barra de busca."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "site": types.Schema(
+                                type=types.Type.STRING,
+                                description="Um de: gmail, youtube, google, imagens, drive, maps, mercadolivre.",
+                            ),
+                            "query": types.Schema(
+                                type=types.Type.STRING,
+                                description=(
+                                    "Termo de busca. No Gmail use os operadores: from:nome (de quem), to:nome, "
+                                    "subject:palavra, has:attachment (com anexo), is:unread (não lidos), "
+                                    "newer_than:7d (últimos 7 dias), after:2026/12/01. "
+                                    "Ex: 'e-mail da Ana sobre termos de responsabilidade' → "
+                                    "'from:ana termos de responsabilidade'."
+                                ),
+                            ),
+                            "profile": types.Schema(
+                                type=types.Type.STRING,
+                                description="Opcional: perfil do Chrome onde pesquisar (ex: e-mail do trabalho).",
+                            ),
+                        },
+                        required=["site", "query"],
                     ),
                 ),
                 types.FunctionDeclaration(
@@ -531,6 +595,8 @@ def _status_text(fn_call: types.FunctionCall) -> str:
         return f"abrindo {a.get('target', '')}".strip()
     if name == "system_volume":
         return "ajustando o volume"
+    if name == "search_site":
+        return f"pesquisando {a.get('query', '')} no {a.get('site', '')}".strip()
     if name == "open_chrome_profile":
         return f"abrindo o perfil {a.get('profile', '')}".strip()
     if name == "quick_action":
@@ -551,7 +617,7 @@ def _status_text(fn_call: types.FunctionCall) -> str:
 
 def _tool_detail(fn_call: types.FunctionCall) -> str:
     args = dict(fn_call.args or {})
-    for key in ("goal", "target", "profile", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
+    for key in ("goal", "query", "target", "profile", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
         if key in args:
             return f"{key}={args[key]}"
     return ""
@@ -907,6 +973,32 @@ class VoiceAssistant:
                 return {"ok": True, "status": msg, "summary": msg}
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
+
+        if fn_call.name == "search_site":
+            site = str(args.get("site", "google")).strip()
+            query = str(args.get("query", "")).strip()
+            profile = str(args.get("profile") or "").strip()
+            if not query:
+                return {"ok": False, "summary": "Informe o que pesquisar (query)."}
+            url = search_url(site, query)
+            console.print(f"\n[bold green]Pesquisa direta:[/bold green] {escape(site)} → {escape(query)}")
+            try:
+                if profile:
+                    def _search_in_profile() -> tuple[bool, str]:
+                        with actuation(FAST_LOCK_TIMEOUT_SECONDS):
+                            return open_chrome_profile(profile, url)
+
+                    ok, msg = await asyncio.wait_for(asyncio.to_thread(_search_in_profile), timeout=10.0)
+                else:
+                    msg = await asyncio.wait_for(
+                        asyncio.to_thread(_locked_call, browser_navigate, url, True), timeout=10.0
+                    )
+                    ok = True
+            except Exception as exc:
+                return {"ok": False, "summary": str(exc) or type(exc).__name__}
+            msg = f"{msg} Resultados de '{query}' no {site} abertos." if ok else msg
+            console.print(f"[{'green' if ok else 'yellow'}]{escape(msg)}[/]")
+            return {"ok": ok, "status": msg, "summary": msg}
 
         if fn_call.name == "open_chrome_profile":
             query = str(args.get("profile", "")).strip()

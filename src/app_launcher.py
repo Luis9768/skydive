@@ -101,6 +101,39 @@ def resolve_url(target: str) -> str:
     return f"https://www.google.com/search?q={encoded}"
 
 
+# site -> search URL template ({q} = encoded query). One navigation instead of a vision loop.
+SEARCH_SITES: dict[str, str] = {
+    "gmail": "https://mail.google.com/mail/u/0/#search/{q}",
+    "youtube": "https://www.youtube.com/results?search_query={q}",
+    "google": "https://www.google.com/search?q={q}",
+    "imagens": "https://www.google.com/search?tbm=isch&q={q}",
+    "drive": "https://drive.google.com/drive/search?q={q}",
+    "maps": "https://www.google.com/maps/search/{q}",
+    "mercadolivre": "https://lista.mercadolivre.com.br/{q}",
+}
+_SITE_ALIASES = {
+    "email": "gmail", "e-mail": "gmail", "emails": "gmail", "e-mails": "gmail", "gmail": "gmail", "mail": "gmail",
+    "caixa de entrada": "gmail", "youtube": "youtube", "yt": "youtube", "google": "google", "imagens": "imagens",
+    "imagem": "imagens", "fotos": "imagens", "drive": "drive", "google drive": "drive", "maps": "maps",
+    "google maps": "maps", "mapa": "maps", "mapas": "maps", "mercado livre": "mercadolivre",
+    "mercadolivre": "mercadolivre",
+}
+
+
+def search_url(site: str, query: str) -> str:
+    """Search URL for a site ('gmail', 'youtube', ...); unknown sites fall back to Google."""
+    key = _SITE_ALIASES.get(site.strip().lower(), site.strip().lower())
+    template = SEARCH_SITES.get(key, SEARCH_SITES["google"])
+    q = query.strip()
+    if key == "mercadolivre":
+        encoded = urllib.parse.quote(re.sub(r"\s+", "-", q.lower()), safe="-")
+    elif key == "maps":
+        encoded = urllib.parse.quote(q, safe="")
+    else:
+        encoded = urllib.parse.quote_plus(q)
+    return template.format(q=encoded)
+
+
 _NEW_TAB_PHRASES = {"", "novaaba", "novaguia", "newtab", "aba", "guia", "abanova", "guianova", "novaabavazia"}
 _BROWSER_PROCS = ("chrome.exe", "msedge.exe")
 

@@ -168,8 +168,16 @@ def open_profile(query: str, url: Optional[str] = None) -> tuple[bool, str]:
     note = ""
     if others:
         note = " (também parecidos: " + ", ".join(f'"{window_label(p, profiles)}"' for p in others) + "; escolhi o usado por último)"
-    if not url and _focus_existing(best, profiles):
-        return True, f"Janela do perfil \"{label}\" trazida para frente.{note}"
+    if _focus_existing(best, profiles):
+        if not url:
+            return True, f"Janela do perfil \"{label}\" trazida para frente.{note}"
+        try:  # same window, new tab: no extra Chrome window for every request
+            from src.app_launcher import browser_navigate
+
+            browser_navigate(url, new_tab=True)
+            return True, f"Aberto em nova guia do perfil \"{label}\": {url}{note}"
+        except Exception:
+            pass  # fall back to starting Chrome with the profile and the URL
     exe = chrome_exe()
     if not exe:
         return False, "Google Chrome não encontrado."
