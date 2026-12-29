@@ -157,75 +157,221 @@ def _flex(text: str) -> str:
     return r"\s*".join(parts)
 
 
+def _ps(script: str, env: dict[str, str], **kw):  # noqa: ANN003, ANN202
+    """Start PowerShell with a script (passed encoded, so quotes and accents survive)."""
+    import base64
+    import subprocess
+
+    return subprocess.Popen(
+        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+         base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+        env={**os.environ, **env},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        **kw,
+    )
+
+
+# Word reports paths in mixed 8.3/long form (C:\Users\USUARI~1\...\long name.docx): every script
+# compares the canonical short path of both sides.
+_PS_FIND_DOC = r"""
+[Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8
+$fso=New-Object -ComObject Scripting.FileSystemObject; $t=$fso.GetFile($env:JARVIS_DOC).ShortPath
+$d=$null; $w=$null
+try { $w=[Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application') } catch {}
+if ($w) { foreach ($x in @($w.Documents)) { try { if ($fso.GetFile($x.FullName).ShortPath -ieq $t) { $d=$x } } catch {} } }
+"""
+
+
 def close_in_word(path: Path) -> bool:
     """If Word has this file open, save it (keeps edits made by hand) and close it. Windows only."""
     if os.name != "nt":
         return False
     import subprocess
 
-    # Word reports paths in mixed 8.3/long form (C:\\Users\\USUARI~1\\...\\long name.docx): compare
-    # the canonical short path of both sides.
-    script = (
-        "$fso=New-Object -ComObject Scripting.FileSystemObject; $t=$fso.GetFile($env:JARVIS_DOC).ShortPath; "
-        "try { $w=[Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application') } catch { exit 0 }; "
-        "foreach ($d in @($w.Documents)) { try { if ($fso.GetFile($d.FullName).ShortPath -ieq $t) "
-        "{ $d.Save(); $d.Close(); 'closed' } } catch {} }"
-    )
     try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, timeout=10,
-            env={**os.environ, "JARVIS_DOC": str(path.resolve())},
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return "closed" in (out.stdout or "")
+        proc = _ps(_PS_FIND_DOC + "if ($d) { $d.Save(); $d.Close(); 'closed' }",
+                   {"JARVIS_DOC": str(path.resolve())}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        out, _ = proc.communicate(timeout=10)
+        return b"closed" in (out or b"")
     except Exception:
         return False
 
 
-def fill_document(path: Path, fills: list[dict[str, str]], out_path: Optional[Path] = None) -> tuple[Path, list[str], list[str]]:
-    """Apply the fills and save a filled copy. Returns (saved file, done, not found)."""
-    import docx
+def undo_in_word(path: Path, times: int = 1) -> str:
+    """Undo the last Jarvis fill(s) in the document open in Word (same as Ctrl+Z there) and save."""
+    if os.name != "nt":
+        raise RuntimeError("Desfazer só funciona no Word do Windows.")
+    import subprocess
 
-    base = _base_name(path.stem)
-    if out_path is not None:
-        target, source = out_path, path
-    elif _FILLED_SUFFIX.search(path.stem):
-        target = source = path  # already the filled copy: keep filling it
-    else:
-        target = path.with_name(f"{base} - preenchido{path.suffix}")
-        source = target if target.exists() else path  # keep earlier fills
-    if target.exists():
-        close_in_word(target)  # Word locks an open document: save the user's edits and let go of it
-    doc = docx.Document(str(source))
-    paragraphs = list(_paragraphs(doc))
+    proc = _ps(
+        _PS_FIND_DOC
+        + "if (-not $d) { 'NOTOPEN'; exit 0 }\n"
+        + "$ok=$d.Undo([int]$env:JARVIS_TIMES); $d.Save(); if ($ok) { 'UNDONE' } else { 'NOTHING' }",
+        {"JARVIS_DOC": str(path.resolve()), "JARVIS_TIMES": str(max(1, min(int(times), 20)))},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    out, err = proc.communicate(timeout=20)
+    text = (out or b"").decode("utf-8", "replace")
+    if "UNDONE" in text:
+        return "desfeito"
+    if "NOTHING" in text:
+        return "nada para desfazer"
+    if "NOTOPEN" in text:
+        return "não está aberto no Word"
+    raise RuntimeError((err or b"").decode("utf-8", "replace").strip()[:200] or "Word não respondeu")
+
+
+_PS_FILL = _PS_FIND_DOC + r"""
+$ErrorActionPreference='Stop'
+if (-not $w) { $w=New-Object -ComObject Word.Application }
+$w.Visible=$true
+if (-not $d) { $d=$w.Documents.Open($env:JARVIS_DOC) }
+$paras=New-Object System.Collections.ArrayList
+foreach ($p in $d.Paragraphs) { [void]$paras.Add([pscustomobject]@{s=$p.Range.Start; t=$p.Range.Text}) }
+[Console]::Out.WriteLine((ConvertTo-Json -InputObject @($paras) -Compress)); [Console]::Out.Flush()
+$ops=[Console]::In.ReadLine() | ConvertFrom-Json
+$res=New-Object System.Collections.ArrayList
+$rec=$null; try { $rec=$w.UndoRecord; $rec.StartCustomRecord('Jarvis: preencher') } catch { $rec=$null }
+foreach ($o in @($ops)) {
+  $r=$d.Range([int]$o.s, [int]$o.e)
+  if ($r.Text -ceq $o.x) { $r.Text=$o.v; [void]$res.Add('ok') } else { [void]$res.Add('skip') }
+}
+if ($rec) { try { $rec.EndCustomRecord() } catch {} }
+$d.Save()
+try { $d.Activate(); $w.Activate() } catch {}
+[Console]::Out.WriteLine((ConvertTo-Json -InputObject @($res) -Compress))
+"""
+
+
+def _plan(texts: list[str], fills: list[dict[str, str]]) -> tuple[list[tuple[int, int, int, str]], list[str], list[str]]:
+    """Where each fill goes: (paragraph, start, end, new text), plus done / not found descriptions."""
+    ops: list[tuple[int, int, int, str]] = []
     done: list[str] = []
     missing: list[str] = []
+
+    def free(pi: int, a: int, b: int) -> bool:
+        return all(pi != q or b <= x or a >= y for q, x, y, _ in ops)
+
     for fill in fills:
         value = str(fill.get("value", "")).strip()
         label = str(fill.get("label") or "").strip()
         find = str(fill.get("find") or "").strip()
-        applied = False
-        for p in paragraphs:
-            full = p.text
+        op = None
+        for pi, full in enumerate(texts):
             if find:
-                m = re.search(_flex(find), full, flags=re.I)
-                if m:
-                    _replace_span(p, m.start(), m.end(), value)
-                    applied = True
-                    break
+                for m in re.finditer(_flex(find), full, flags=re.I):
+                    if free(pi, m.start(), m.end()):
+                        op = (pi, m.start(), m.end(), value)
+                        break
             elif label:
                 for m in re.finditer(_flex(label), full, flags=re.I):
-                    blank = BLANK_RE.match(full, m.end() + (len(full[m.end():]) - len(full[m.end():].lstrip())))
-                    if blank:
+                    rest = full[m.end():]
+                    blank = BLANK_RE.match(full, m.end() + (len(rest) - len(rest.lstrip())))
+                    if blank and free(pi, m.end(), blank.end()):
                         # "Eu, ______," -> "Eu, Ana Lima," (one space after the label)
                         start = m.end()
-                        _replace_span(p, start, blank.end(), " " + value if not full[start - 1:start].isspace() else value)
-                        applied = True
+                        op = (pi, start, blank.end(), value if full[start - 1:start].isspace() else " " + value)
                         break
-                if applied:
-                    break
-        (done if applied else missing).append(f"{label or find} → {value}")
+            if op:
+                break
+        if op:
+            ops.append(op)
+        (done if op else missing).append(f"{label or find} → {value}")
+    return ops, done, missing
+
+
+def _fill_in_word(target: Path, fills: list[dict[str, str]]) -> tuple[list[str], list[str]]:
+    """Fill the document through Word itself: shows live, and Ctrl+Z / undo_in_word undo it."""
+    import json
+    import subprocess
+    import threading
+
+    proc = _ps(_PS_FILL, {"JARVIS_DOC": str(target.resolve())},
+               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    killer = threading.Timer(45, proc.kill)  # Word may need a while to start, never forever
+    killer.start()
+    try:
+        first = proc.stdout.readline().decode("utf-8", "replace").lstrip("\ufeff").strip()
+        if not first.startswith("["):
+            err = proc.stderr.read().decode("utf-8", "replace")
+            raise RuntimeError(f"Word não abriu o documento: {err.strip()[:200]}")
+        paras = json.loads(first)
+        texts = [str(p.get("t") or "") for p in paras]
+        ops, done, missing = _plan(texts, fills)
+        payload = [
+            {"s": int(paras[pi]["s"]) + a, "e": int(paras[pi]["s"]) + b, "x": texts[pi][a:b], "v": v}
+            # back to front, so earlier positions stay valid
+            for pi, a, b, v in sorted(ops, key=lambda o: (o[0], o[1]), reverse=True)
+        ]
+        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        result = proc.stdout.readline().decode("utf-8", "replace").lstrip("\ufeff").strip()
+        proc.wait(timeout=15)
+        status = json.loads(result) if result.startswith("[") else []
+        if isinstance(status, str):
+            status = [status]
+        if len(status) != len(payload):
+            raise RuntimeError("Word não confirmou o preenchimento.")
+        skipped = {i for i, st in enumerate(status) if st != "ok"}
+        if skipped:  # text in Word differed from what was planned: report those as not found
+            order = sorted(range(len(ops)), key=lambda i: (ops[i][0], ops[i][1]), reverse=True)
+            bad = {order[i] for i in skipped}  # done[i] describes ops[i]
+            missing = missing + [done[i] for i in sorted(bad)]
+            done = [d for i, d in enumerate(done) if i not in bad]
+        return done, missing
+    finally:
+        killer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+
+
+def _targets(path: Path, out_path: Optional[Path] = None) -> tuple[Path, Path]:
+    """(file to write, file to read): fills always go to '<nome> - preenchido', never the original."""
+    if out_path is not None:
+        return out_path, path
+    if _FILLED_SUFFIX.search(path.stem):
+        return path, path  # already the filled copy: keep filling it
+    target = path.with_name(f"{_base_name(path.stem)} - preenchido{path.suffix}")
+    return target, (target if target.exists() else path)  # keep earlier fills
+
+
+def fill_and_show(path: Path, fills: list[dict[str, str]]) -> tuple[Path, list[str], list[str], bool]:
+    """Voice entry point. Fills through Word when possible (live on screen; one Ctrl+Z undoes it).
+    Without Word, edits the file and opens it. Returns (file, done, not found, undoable)."""
+    target, source = _targets(path)
+    if os.name == "nt":
+        try:
+            if not target.exists():
+                # plain byte copy: no "downloaded from the internet" mark, so Word opens it editable
+                target.write_bytes(source.read_bytes())
+            done, missing = _fill_in_word(target, fills)
+            return target, done, missing, True
+        except Exception:
+            pass  # no Word / COM refused: edit the file directly
+    out, done, missing = fill_document(path, fills)
+    if os.name == "nt":
+        os.startfile(str(out))  # type: ignore[attr-defined]
+    return out, done, missing, False
+
+
+def fill_document(
+    path: Path,
+    fills: list[dict[str, str]],
+    out_path: Optional[Path] = None,
+) -> tuple[Path, list[str], list[str]]:
+    """Apply the fills to a filled copy by editing the .docx file. Returns (saved file, done, not found)."""
+    import docx
+
+    base = _base_name(path.stem)
+    target, source = _targets(path, out_path)
+
+    if target.exists():
+        close_in_word(target)  # Word locks an open document: save the user's edits and let go of it
+    doc = docx.Document(str(source))
+    paragraphs = list(_paragraphs(doc))
+    ops, done, missing = _plan([p.text for p in paragraphs], fills)
+    for pi, a, b, v in sorted(ops, key=lambda o: (o[0], o[1]), reverse=True):
+        _replace_span(paragraphs[pi], a, b, v)
     for n in range(2, 20):
         try:
             doc.save(str(target))

@@ -91,3 +91,37 @@ def test_filling_the_filled_copy_writes_in_place(tmp_path, monkeypatch) -> None:
     first, _, _ = fill_document(src, [{"label": "Eu,", "value": "Ana Lima"}])
     again, _, _ = fill_document(first, [{"label": "CPF nº", "value": "1"}])
     assert again == first and closed == ["TERMO - preenchido.docx"]  # Word lets go before the save
+
+
+def test_plan_puts_each_value_in_its_own_blank() -> None:
+    from src.documents import _plan
+
+    texts = ["Eu, ____, CPF nº ____ e RG nº ____.", "São Paulo,  de   de 2026"]
+    ops, done, missing = _plan(texts, [
+        {"label": "Eu,", "value": "Ana"},
+        {"label": "nº", "value": "1"},
+        {"label": "nº", "value": "2"},  # second "nº" goes to the next free blank
+        {"find": "São Paulo, de de 2026", "value": "São Paulo, 1 de maio de 2026"},
+    ])
+    assert missing == [] and len(done) == 4
+    out = texts[0]
+    for _, a, b, v in sorted((o for o in ops if o[0] == 0), key=lambda o: o[1], reverse=True):
+        out = out[:a] + v + out[b:]
+    assert out == "Eu, Ana, CPF nº 1 e RG nº 2."
+
+
+def test_fill_and_show_falls_back_to_the_file_without_word(tmp_path, monkeypatch) -> None:
+    import src.documents as documents
+
+    def no_word(*_a, **_k):
+        raise RuntimeError("sem Word")
+
+    opened: list = []
+    monkeypatch.setattr(documents, "_fill_in_word", no_word)
+    monkeypatch.setattr(documents, "close_in_word", lambda p: False)
+    monkeypatch.setattr(documents.os, "startfile", lambda p: opened.append(p), raising=False)
+    src = tmp_path / "TERMO.docx"
+    _form(src)
+    out, done, missing, undoable = documents.fill_and_show(src, [{"label": "Eu,", "value": "Ana Lima"}])
+    assert out.name == "TERMO - preenchido.docx" and not undoable and opened == [str(out)]
+    assert "Eu, Ana Lima" in read_document(out)

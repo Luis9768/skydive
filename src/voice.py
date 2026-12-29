@@ -28,7 +28,7 @@ from src.screen import ScreenFrame, capture_primary_screen, compute_frame_diff
 from src.system_control import change_volume, set_mute, set_volume
 from src.window import get_active_window_title
 from src.chrome_profiles import describe as describe_chrome_profiles
-from src.documents import fill_document, find_user_file, looks_like_file, read_document
+from src.documents import fill_and_show, find_user_file, looks_like_file, read_document, undo_in_word
 from src.chrome_profiles import list_profiles as list_chrome_profiles
 from src.chrome_profiles import open_profile as open_chrome_profile
 
@@ -55,7 +55,7 @@ FAST_LOCK_TIMEOUT_SECONDS = 8.0
 
 FAST_TOOLS = {
     "browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile", "search_site",
-    "read_document", "fill_document",
+    "read_document", "fill_document", "undo_document",
 }
 VISUAL_TOOLS = {"execute_computer_task"}
 CONTROL_TOOLS = {"stop_current_task", "confirm_pending_action"}
@@ -74,7 +74,7 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título).
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
-   - `fill_document` / `read_document`: preencher/editar ou ler um documento Word (.docx) do usuário, direto no arquivo.
+   - `fill_document` / `read_document` / `undo_document`: preencher, ler ou desfazer o preenchimento de um documento Word (.docx).
    - `search_site`: PESQUISAR dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
    - `open_chrome_profile`: entrar/abrir/trocar para um perfil do Google Chrome (direto, sem tela de escolha).
    - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar em um link na página, preencher campos sem atalho).
@@ -118,8 +118,11 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   texto logo antes dela. Ex. "Eu, ____, portador(a) do CPF nº ____" → label "Eu," e label "CPF nº".
   Datas sem ____ ("São Paulo,  de   de 2026") = find com o trecho e value com a data completa.
 - Preencha SÓ o que o usuário disse; não invente CPF, datas ou nomes. Pode juntar vários campos numa chamada.
-- O resultado é salvo como "<nome> - preenchido.docx" e aberto na tela; o original não muda.
+- O resultado é salvo como "<nome> - preenchido.docx" e aberto no Word; o original não muda.
   Pedidos seguintes no mesmo documento continuam na cópia preenchida.
+- DESFAZER o que você preencheu ("desfaz", "volta", "apaga o que você escreveu", "não era isso") =
+  `undo_document` (times = quantos pedidos voltar). NUNCA use quick_action Ctrl+Z para isso.
+  Para TROCAR um valor ("não é Paula, é Ana"): primeiro `undo_document`, depois `fill_document` com o certo.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -206,8 +209,11 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   texto logo antes dela. Ex. "Eu, ____, portador(a) do CPF nº ____" → label "Eu," e label "CPF nº".
   Datas sem ____ ("São Paulo,  de   de 2026") = find com o trecho e value com a data completa.
 - Preencha SÓ o que o usuário disse; não invente CPF, datas ou nomes. Pode juntar vários campos numa chamada.
-- O resultado é salvo como "<nome> - preenchido.docx" e aberto na tela; o original não muda.
+- O resultado é salvo como "<nome> - preenchido.docx" e aberto no Word; o original não muda.
   Pedidos seguintes no mesmo documento continuam na cópia preenchida.
+- DESFAZER o que você preencheu ("desfaz", "volta", "apaga o que você escreveu", "não era isso") =
+  `undo_document` (times = quantos pedidos voltar). NUNCA use quick_action Ctrl+Z para isso.
+  Para TROCAR um valor ("não é Paula, é Ana"): primeiro `undo_document`, depois `fill_document` com o certo.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -385,6 +391,20 @@ def _build_tools() -> list[types.Tool]:
                             ),
                         },
                         required=["file", "fills"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="undo_document",
+                    description=(
+                        "DESFAZ o(s) último(s) preenchimento(s) que o Jarvis fez num documento Word (igual a Ctrl+Z "
+                        "no Word, e salva). Cada fill_document conta como UMA alteração."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "file": types.Schema(type=types.Type.STRING, description="Nome do arquivo; vazio = o último preenchido."),
+                            "times": types.Schema(type=types.Type.INTEGER, description="Quantas alterações desfazer (padrão 1)."),
+                        },
                     ),
                 ),
                 types.FunctionDeclaration(
@@ -679,6 +699,8 @@ def _status_text(fn_call: types.FunctionCall) -> str:
         return f"lendo {a.get('file', '')}".strip()
     if name == "fill_document":
         return f"preenchendo {a.get('file', '')}".strip()
+    if name == "undo_document":
+        return "desfazendo no documento"
     if name == "search_site":
         return f"pesquisando {a.get('query', '')} no {a.get('site', '')}".strip()
     if name == "open_chrome_profile":
@@ -1061,6 +1083,27 @@ class VoiceAssistant:
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
 
+        if fn_call.name == "undo_document":
+            name = str(args.get("file", "")).strip()
+            path = await asyncio.to_thread(find_user_file, name, (".docx",)) if name else None
+            path = path or getattr(self, "_last_document", None)
+            if path is None:
+                return {"ok": False, "summary": "Não sei qual documento desfazer: diga o nome do arquivo."}
+            try:
+                times = int(args.get("times") or 1)
+            except (TypeError, ValueError):
+                times = 1
+            console.print(f"\n[bold green]Desfazendo no documento:[/bold green] {escape(path.name)} ({times}x)")
+            try:
+                result = await asyncio.wait_for(asyncio.to_thread(undo_in_word, path, times), timeout=25.0)
+            except Exception as exc:
+                return {"ok": False, "summary": f"Não consegui desfazer em {path.name}: {exc}"}
+            if result != "desfeito":
+                return {"ok": False, "summary": f"{path.name}: {result}."}
+            msg = f"Desfeito em {path.name} ({times} alteração(ões)) e salvo."
+            console.print(f"[green]{escape(msg)}[/green]")
+            return {"ok": True, "status": msg, "summary": msg}
+
         if fn_call.name in ("read_document", "fill_document"):
             name = str(args.get("file", "")).strip()
             path = await asyncio.to_thread(find_user_file, name, (".docx",))
@@ -1084,11 +1127,16 @@ class VoiceAssistant:
                 return {"ok": False, "summary": "Diga o que preencher (fills com label/find e value)."}
             console.print(f"\n[bold green]Preenchendo documento:[/bold green] {escape(path.name)} ({len(fills)} campo(s))")
             try:
-                out, done, missing = await asyncio.wait_for(asyncio.to_thread(fill_document, path, fills), timeout=15.0)
-                await asyncio.to_thread(os.startfile, str(out))  # type: ignore[attr-defined]
+                # Word may need to start: up to ~45 s inside, a bit more here
+                out, done, missing, undoable = await asyncio.wait_for(
+                    asyncio.to_thread(fill_and_show, path, fills), timeout=60.0
+                )
             except Exception as exc:
                 return {"ok": False, "summary": f"Não consegui preencher {path.name}: {exc}"}
+            self._last_document = out
             msg = f"Salvo e aberto: {out.name}. Preenchido: {'; '.join(done) or 'nada'}."
+            if not undoable:
+                msg += " (Editado sem o Word: desfazer não está disponível para esta alteração.)"
             if missing:
                 try:
                     current = await asyncio.to_thread(read_document, out)
