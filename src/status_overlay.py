@@ -286,7 +286,7 @@ def run_overlay(parent_pid: Optional[int] = None) -> None:
     def set_state(state: str, detail: str) -> None:
         now = time.monotonic()
         st.update(state=state, detail=detail, since=now, pending=None)
-        head, tail = text_for(state, detail) if state != "ouvindo" else ("", "")
+        head, tail = text_for(state, detail)  # label always on, like the old pill
         img = pill_image(head, tail, look_for(state).color, WIN_W - 8) if head else None
         # crossfade: fade the old label out (fast), then the new one in (slower)
         st["pill_next"] = img
