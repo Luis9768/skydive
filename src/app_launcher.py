@@ -673,6 +673,19 @@ def open_app_or_url_locally(target: str) -> str:
                         return f"Janela focada: '{explorer_win.title}'."
             return open_known_folder("")
 
+    if platform.system() == "Windows":
+        # A file the user downloaded/saved ("TERMO X.docx"): open the newest copy, never fetch it again.
+        from src.documents import find_user_file, looks_like_file
+
+        if looks_like_file(cleaned):
+            found = find_user_file(cleaned)
+            if found is None:
+                raise FileNotFoundError(
+                    f"Arquivo '{cleaned}' não está em Downloads, Documentos nem na Área de Trabalho."
+                )
+            os.startfile(str(found))  # type: ignore[attr-defined]
+            return f"Arquivo aberto: {found.name} (pasta {found.parent.name})"
+
     existing_win = find_app_window(cleaned)
     if existing_win is not None:
         from src.executor import actuation  # lazy: executor imports this module lazily too
@@ -737,5 +750,13 @@ def open_app_or_url_locally(target: str) -> str:
         if exe:
             subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return f"Aplicativo executado: {Path(exe).name}"
+
+    if platform.system() == "Windows":
+        from src.documents import find_user_file
+
+        found = find_user_file(cleaned)  # "abre o termo de troca" (a file, said without extension)
+        if found is not None:
+            os.startfile(str(found))  # type: ignore[attr-defined]
+            return f"Arquivo aberto: {found.name} (pasta {found.parent.name})"
 
     raise FileNotFoundError(f"Aplicativo '{cleaned}' não encontrado nos atalhos ou sistema.")

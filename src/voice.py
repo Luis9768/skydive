@@ -28,6 +28,7 @@ from src.screen import ScreenFrame, capture_primary_screen, compute_frame_diff
 from src.system_control import change_volume, set_mute, set_volume
 from src.window import get_active_window_title
 from src.chrome_profiles import describe as describe_chrome_profiles
+from src.documents import fill_document, find_user_file, looks_like_file, read_document
 from src.chrome_profiles import list_profiles as list_chrome_profiles
 from src.chrome_profiles import open_profile as open_chrome_profile
 
@@ -52,7 +53,10 @@ ORPHAN_GRACE_SECONDS = 5.0
 # kept below their 10s asyncio timeout so a reported failure can never fire late.
 FAST_LOCK_TIMEOUT_SECONDS = 8.0
 
-FAST_TOOLS = {"browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile", "search_site"}
+FAST_TOOLS = {
+    "browser_navigate", "quick_action", "open_app_or_url", "system_volume", "open_chrome_profile", "search_site",
+    "read_document", "fill_document",
+}
 VISUAL_TOOLS = {"execute_computer_task"}
 CONTROL_TOOLS = {"stop_current_task", "confirm_pending_action"}
 
@@ -70,6 +74,7 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
    - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título).
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
+   - `fill_document` / `read_document`: preencher/editar ou ler um documento Word (.docx) do usuário, direto no arquivo.
    - `search_site`: PESQUISAR dentro de um site (Gmail, YouTube, Google, Drive, Maps, Mercado Livre) abrindo direto os resultados.
    - `open_chrome_profile`: entrar/abrir/trocar para um perfil do Google Chrome (direto, sem tela de escolha).
    - `execute_computer_task`: use apenas quando precisar clicar/ler/interagir visualmente com elementos específicos dentro da tela (ex: clicar em um link na página, preencher campos sem atalho).
@@ -99,6 +104,22 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   1) `search_site` site=gmail query="from:ana termos de responsabilidade";
   2) `execute_computer_task` goal="Na lista de resultados do Gmail, abrir o e-mail mais recente da Ana sobre termos de responsabilidade".
 - Se uma etapa falhar, tente outro caminho para ela; não desista do pedido inteiro.
+
+### Arquivos e documentos (baixados, salvos)
+- Abrir um arquivo ("abre o termo de troca", "abre o PDF que baixei") = `open_app_or_url` com o NOME
+  DO ARQUIVO: ele acha a cópia mais recente em Downloads/Documentos/Área de Trabalho.
+- Baixar o anexo do e-mail que está ABERTO na tela ("baixa esse anexo", "baixa o anexo desse e-mail") =
+  `execute_computer_task` "clicar UMA vez no botão de download do anexo X do e-mail aberto". Não pesquise de novo.
+- NUNCA baixe de novo um arquivo que já foi baixado. Baixar = uma vez só; depois, para abrir, use o nome.
+- PREENCHER/EDITAR um documento Word ("preenche o nome Ana Lima", "coloca o CPF", "põe a data de hoje")
+  = `fill_document`. NUNCA use execute_computer_task para digitar dentro do Word.
+  Se não souber os rótulos das lacunas, chame `read_document` e, assim que ele voltar, chame
+  `fill_document` NA MESMA HORA (ler é só a 1ª etapa; não pare depois de ler). Cada lacuna: label =
+  texto logo antes dela. Ex. "Eu, ____, portador(a) do CPF nº ____" → label "Eu," e label "CPF nº".
+  Datas sem ____ ("São Paulo,  de   de 2026") = find com o trecho e value com a data completa.
+- Preencha SÓ o que o usuário disse; não invente CPF, datas ou nomes. Pode juntar vários campos numa chamada.
+- O resultado é salvo como "<nome> - preenchido.docx" e aberto na tela; o original não muda.
+  Pedidos seguintes no mesmo documento continuam na cópia preenchida.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -171,6 +192,22 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   1) `search_site` site=gmail query="from:ana termos de responsabilidade";
   2) `execute_computer_task` goal="Na lista de resultados do Gmail, abrir o e-mail mais recente da Ana sobre termos de responsabilidade".
 - Se uma etapa falhar, tente outro caminho para ela; não desista do pedido inteiro.
+
+### Arquivos e documentos (baixados, salvos)
+- Abrir um arquivo ("abre o termo de troca", "abre o PDF que baixei") = `open_app_or_url` com o NOME
+  DO ARQUIVO: ele acha a cópia mais recente em Downloads/Documentos/Área de Trabalho.
+- Baixar o anexo do e-mail que está ABERTO na tela ("baixa esse anexo", "baixa o anexo desse e-mail") =
+  `execute_computer_task` "clicar UMA vez no botão de download do anexo X do e-mail aberto". Não pesquise de novo.
+- NUNCA baixe de novo um arquivo que já foi baixado. Baixar = uma vez só; depois, para abrir, use o nome.
+- PREENCHER/EDITAR um documento Word ("preenche o nome Ana Lima", "coloca o CPF", "põe a data de hoje")
+  = `fill_document`. NUNCA use execute_computer_task para digitar dentro do Word.
+  Se não souber os rótulos das lacunas, chame `read_document` e, assim que ele voltar, chame
+  `fill_document` NA MESMA HORA (ler é só a 1ª etapa; não pare depois de ler). Cada lacuna: label =
+  texto logo antes dela. Ex. "Eu, ____, portador(a) do CPF nº ____" → label "Eu," e label "CPF nº".
+  Datas sem ____ ("São Paulo,  de   de 2026") = find com o trecho e value com a data completa.
+- Preencha SÓ o que o usuário disse; não invente CPF, datas ou nomes. Pode juntar vários campos numa chamada.
+- O resultado é salvo como "<nome> - preenchido.docx" e aberto na tela; o original não muda.
+  Pedidos seguintes no mesmo documento continuam na cópia preenchida.
 
 ### Pastas do Windows = `open_app_or_url` com o NOME DA PASTA
 - "Documentos", "Downloads", "Área de Trabalho", "Imagens", "Músicas", "Vídeos", "Este Computador",
@@ -305,6 +342,49 @@ def _build_tools() -> list[types.Tool]:
                                 description="True para mudo, False para reativar o som.",
                             ),
                         },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="read_document",
+                    description=(
+                        "Lê um documento Word (.docx) do usuário (Downloads, Documentos ou Área de Trabalho) e "
+                        "devolve o texto com as lacunas marcadas [LACUNA n]. Use antes de preencher, para saber "
+                        "o rótulo de cada lacuna."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "file": types.Schema(type=types.Type.STRING, description="Nome do arquivo, ex: 'TERMO DE ENTREGA'."),
+                        },
+                        required=["file"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="fill_document",
+                    description=(
+                        "PREENCHE/EDITA direto um documento Word (.docx) do usuário, sem clicar nem digitar no Word, "
+                        "e abre a cópia preenchida ('<nome> - preenchido.docx'; o original não muda). "
+                        "Cada item: label = texto logo ANTES da lacuna ('Eu,', 'CPF nº', 'devido a', 'assinado em') "
+                        "e value = o que escrever; ou find = trecho a trocar inteiro ('São Paulo, de de 2026') e value."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "file": types.Schema(type=types.Type.STRING, description="Nome do arquivo, ex: 'TERMO DE ENTREGA'."),
+                            "fills": types.Schema(
+                                type=types.Type.ARRAY,
+                                items=types.Schema(
+                                    type=types.Type.OBJECT,
+                                    properties={
+                                        "label": types.Schema(type=types.Type.STRING, description="Texto logo antes da lacuna."),
+                                        "find": types.Schema(type=types.Type.STRING, description="Trecho a substituir (sem lacuna ____)."),
+                                        "value": types.Schema(type=types.Type.STRING, description="Texto a escrever."),
+                                    },
+                                    required=["value"],
+                                ),
+                            ),
+                        },
+                        required=["file", "fills"],
                     ),
                 ),
                 types.FunctionDeclaration(
@@ -595,6 +675,10 @@ def _status_text(fn_call: types.FunctionCall) -> str:
         return f"abrindo {a.get('target', '')}".strip()
     if name == "system_volume":
         return "ajustando o volume"
+    if name == "read_document":
+        return f"lendo {a.get('file', '')}".strip()
+    if name == "fill_document":
+        return f"preenchendo {a.get('file', '')}".strip()
     if name == "search_site":
         return f"pesquisando {a.get('query', '')} no {a.get('site', '')}".strip()
     if name == "open_chrome_profile":
@@ -617,7 +701,7 @@ def _status_text(fn_call: types.FunctionCall) -> str:
 
 def _tool_detail(fn_call: types.FunctionCall) -> str:
     args = dict(fn_call.args or {})
-    for key in ("goal", "query", "target", "profile", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
+    for key in ("goal", "query", "target", "file", "profile", "keys", "window_title", "percent", "delta", "scroll_amount", "action"):
         if key in args:
             return f"{key}={args[key]}"
     return ""
@@ -754,6 +838,9 @@ class VoiceAssistant:
         # (execute_computer_task); for blocking calls it is ignored and harmless.
         if payload.get("cancelled"):
             return types.FunctionResponseScheduling.SILENT
+        if payload.get("needs_followup"):
+            # e.g. read_document: the model must act on what it just read (fill the blanks).
+            return types.FunctionResponseScheduling.WHEN_IDLE
         if not payload.get("ok"):
             # Let the model react to failures (retry / alternative tool) even in silent mode.
             return types.FunctionResponseScheduling.WHEN_IDLE
@@ -974,6 +1061,47 @@ class VoiceAssistant:
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
 
+        if fn_call.name in ("read_document", "fill_document"):
+            name = str(args.get("file", "")).strip()
+            path = await asyncio.to_thread(find_user_file, name, (".docx",))
+            if path is None:
+                return {"ok": False, "summary": f"Documento Word '{name}' não encontrado em Downloads, Documentos ou Área de Trabalho."}
+            if fn_call.name == "read_document":
+                console.print(f"\n[bold green]Lendo documento:[/bold green] {escape(path.name)}")
+                try:
+                    text = await asyncio.wait_for(asyncio.to_thread(read_document, path), timeout=10.0)
+                except Exception as exc:
+                    return {"ok": False, "summary": f"Não consegui ler {path.name}: {exc}"}
+                return {
+                    "ok": True,
+                    "needs_followup": True,
+                    "summary": f"Conteúdo de {path.name}:\n{text[:4000]}\n"
+                    "Agora faça a próxima etapa do pedido (ex: fill_document com os rótulos acima).",
+                }
+            raw = args.get("fills") or []
+            fills = [dict(f) for f in raw if isinstance(f, dict) or hasattr(f, "items")]
+            if not fills:
+                return {"ok": False, "summary": "Diga o que preencher (fills com label/find e value)."}
+            console.print(f"\n[bold green]Preenchendo documento:[/bold green] {escape(path.name)} ({len(fills)} campo(s))")
+            try:
+                out, done, missing = await asyncio.wait_for(asyncio.to_thread(fill_document, path, fills), timeout=15.0)
+                await asyncio.to_thread(os.startfile, str(out))  # type: ignore[attr-defined]
+            except Exception as exc:
+                return {"ok": False, "summary": f"Não consegui preencher {path.name}: {exc}"}
+            msg = f"Salvo e aberto: {out.name}. Preenchido: {'; '.join(done) or 'nada'}."
+            if missing:
+                try:
+                    current = await asyncio.to_thread(read_document, out)
+                except Exception:
+                    current = ""
+                msg += (
+                    f" NÃO encontrei a lacuna de: {'; '.join(missing)}. Texto atual do documento "
+                    f"(use como label o texto logo antes de cada [LACUNA]):\n{current[:3000]}\n"
+                    "Chame fill_document de novo só com os campos que faltaram."
+                )
+            console.print(f"[{'green' if not missing else 'yellow'}]{escape(msg[:300])}[/]")
+            return {"ok": not missing, "needs_followup": bool(missing), "status": msg, "summary": msg}
+
         if fn_call.name == "search_site":
             site = str(args.get("site", "google")).strip()
             query = str(args.get("query", "")).strip()
@@ -1029,11 +1157,15 @@ class VoiceAssistant:
                 await asyncio.sleep(0.3)  # let the new window appear before the next command
                 return {"ok": True, "status": msg, "summary": msg}
             except FileNotFoundError as exc:
+                if looks_like_file(target):
+                    # Never "find" a file by downloading it again from the e-mail/browser.
+                    return {"ok": False, "summary": str(exc)}
                 console.print(
                     f"[yellow]Atalho direto não encontrado ({escape(str(exc))}); procurando na tela...[/yellow]"
                 )
                 fallback_goal = (
-                    f"Abrir '{target}' no computador (procurando na Área de Trabalho, Menu Iniciar ou navegador)."
+                    f"Abrir o programa '{target}' no computador (procurando na Área de Trabalho ou no Menu Iniciar). "
+                    "NÃO baixe nenhum arquivo."
                 )
                 return await self._run_visual_task(fallback_goal, batch, visual_lock, fn_call.id)
             except Exception as exc:
