@@ -145,7 +145,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--voice-model",
-        default="gemini-3.1-flash-live-preview",
+        default="gemini-live-1",
         help="Modelo Gemini Live usado no modo voz.",
     )
     parser.add_argument(

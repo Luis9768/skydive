@@ -103,3 +103,28 @@ def test_voice_states_follow_a_visual_task() -> None:
     assert ("executando", "abrir a calculadora") in rec.states
     after = rec.states[rec.states.index(("executando", "abrir a calculadora")) + 1 :]
     assert ("ouvindo", "") in after
+
+
+def test_voice_falls_back_to_reserve_model_after_three_failed_connects() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import src.voice as v
+
+    assistant = VoiceAssistant(task_runner=lambda *a: None, api_key="k")
+    assert assistant.voice_model == v.DEFAULT_VOICE_MODEL == "gemini-live-1"
+    tried: list[str] = []
+
+    async def failing_session(_q: Any) -> None:
+        tried.append(assistant.voice_model)
+        if len(tried) >= 5:
+            assistant._stop_event.set()
+        raise ConnectionError("indisponível")
+
+    assistant._run_session = failing_session  # type: ignore[method-assign]
+    with patch.object(v.sd, "InputStream", MagicMock()), patch.object(v.sd, "query_devices", return_value={"name": "mic"}), \
+         patch.object(v, "EmergencyStopMonitor", MagicMock()), patch.object(v, "prewarm_caches", lambda: None), \
+         patch("src.voice.asyncio.sleep", AsyncMock()):
+        asyncio.run(assistant.run())
+    assert tried[:3] == ["gemini-live-1"] * 3
+    assert tried[3:] and set(tried[3:]) == {v.FALLBACK_VOICE_MODEL}

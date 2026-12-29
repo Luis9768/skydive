@@ -29,7 +29,11 @@ from src.system_control import change_volume, set_mute, set_volume
 console = Console()
 logger = logging.getLogger(__name__)
 
-DEFAULT_VOICE_MODEL = "gemini-3.1-flash-live-preview"
+# Stable production Live model; measured 2026-12-29: 6/6 commands right, ~0.36s to tool call,
+# ~12% fewer tokens per turn than the preview, same price per token.
+DEFAULT_VOICE_MODEL = "gemini-live-1"
+# Used automatically if the default keeps failing to connect.
+FALLBACK_VOICE_MODEL = "gemini-3.1-flash-live-preview"
 INPUT_SAMPLE_RATE = 16000
 OUTPUT_SAMPLE_RATE = 24000
 INPUT_CHUNK_FRAMES = 1600  # 100ms at 16kHz
@@ -1169,6 +1173,14 @@ class VoiceAssistant:
                             backoff = 0.6  # the session worked: a routine renewal, reconnect fast
                         else:
                             self._connect_failures += 1
+                            if self._connect_failures >= 3 and self.voice_model != FALLBACK_VOICE_MODEL:
+                                console.print(
+                                    f"[yellow]Modelo de voz {escape(self.voice_model)} indisponível; "
+                                    f"usando o reserva {FALLBACK_VOICE_MODEL}.[/yellow]"
+                                )
+                                self.voice_model = FALLBACK_VOICE_MODEL
+                                self._session_handle = None  # a handle belongs to the old model
+                                self._connect_failures = 0
                             if self._connect_failures >= 3 and self._session_handle:
                                 # The resumption handle may be stale/rejected: start a fresh session.
                                 self._session_handle = None

@@ -25,6 +25,7 @@ DEFAULT_PRICING: dict[str, dict[str, float]] = {
     "gemini-3.5-flash-lite": {"in_text": 0.30, "in_image": 0.30, "in_audio": 0.30, "out_text": 2.50, "out_audio": 2.50},
     "gemini-3.1-flash-lite": {"in_text": 0.25, "in_image": 0.25, "in_audio": 0.50, "out_text": 1.50, "out_audio": 1.50},
     "gemini-3.6-flash": {"in_text": 0.75, "in_image": 0.75, "in_audio": 0.75, "out_text": 3.75, "out_audio": 3.75},
+    "gemini-live-1": {"in_text": 0.75, "in_image": 1.00, "in_audio": 3.00, "out_text": 4.50, "out_audio": 12.00},
     "gemini-3.1-flash-live-preview": {"in_text": 0.75, "in_image": 1.00, "in_audio": 3.00, "out_text": 4.50, "out_audio": 12.00},
 }
 
