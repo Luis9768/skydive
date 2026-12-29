@@ -454,19 +454,83 @@ def _known_folder_path(folder_id: str) -> Optional[str]:
         ctypes.windll.ole32.CoTaskMemFree(out)
 
 
+def _explorer_windows() -> list[int]:
+    """Open File Explorer windows (CabinetWClass), front-most first; the foreground one leads."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def _cb(hwnd, _):  # noqa: ANN001
+        cls = ctypes.create_unicode_buffer(32)
+        user32.GetClassNameW(hwnd, cls, 32)
+        if cls.value == "CabinetWClass" and user32.IsWindowVisible(hwnd):
+            found.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(_cb, 0)  # EnumWindows walks the z-order top to bottom
+    fg = int(user32.GetForegroundWindow() or 0)
+    if fg in found:
+        found.remove(fg)
+        found.insert(0, fg)
+    return found
+
+
+def _navigate_explorer(hwnd: int, location: str) -> bool:
+    """Point an open Explorer window at a folder (Shell.Application COM), keeping that window."""
+    loc = location.replace("'", "''")
+    script = (
+        "$s = New-Object -ComObject Shell.Application; "
+        f"$w = @($s.Windows() | Where-Object {{ $_.HWND -eq {int(hwnd)} }}); "
+        f"if ($w.Count) {{ $w[0].Navigate2('{loc}'); 'ok' }} else {{ 'none' }}"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        return False
+    return out.stdout.strip().endswith("ok")
+
+
+def _bring_to_front(hwnd: int) -> None:
+    try:
+        import pygetwindow as gw
+
+        win = next((w for w in gw.getAllWindows() if getattr(w, "_hWnd", None) == hwnd), None)
+        if win is not None:
+            from src.executor import actuation
+
+            with actuation(8.0):
+                activate_window(win)
+    except Exception:
+        pass
+
+
 def open_known_folder(target: str) -> str:
-    """Open a Windows folder in File Explorer ('' = Explorer home)."""
+    """Show a Windows folder in File Explorer ('' = Explorer home).
+
+    Reuses the Explorer window the user is looking at (or the last one used): it navigates there
+    instead of opening one more window. A new window only when no Explorer window is open.
+    """
     label = _FOLDER_LABELS.get(target, target)
     if target.startswith("{"):
         path = _known_folder_path(target)
         if not path or not os.path.isdir(path):
             raise FileNotFoundError(f"Pasta {label} não encontrada.")
-        args = ["explorer.exe", path]
-    elif target:
-        args = ["explorer.exe", target]
+        location = path
     else:
-        args = ["explorer.exe"]
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        location = target or "shell:MyComputerFolder"
+    for hwnd in _explorer_windows()[:3]:
+        if _navigate_explorer(hwnd, location):
+            _bring_to_front(hwnd)
+            return f"Pasta aberta na janela do Explorador que já estava aberta: {label}"
+    subprocess.Popen(["explorer.exe", location] if location else ["explorer.exe"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return f"Pasta aberta no Explorador de Arquivos: {label}"
 
 

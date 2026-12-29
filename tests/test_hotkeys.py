@@ -51,6 +51,7 @@ def test_windows_folders_open_in_explorer_not_similar_apps() -> None:
     assert known_folder_target("Chrome") is None
     with patch("src.app_launcher.platform.system", return_value="Windows"), \
          patch("src.app_launcher._known_folder_path", return_value="C:\\"), \
+         patch("src.app_launcher._explorer_windows", return_value=[]), \
          patch("src.app_launcher.subprocess.Popen") as popen, \
          patch("src.app_launcher._scan_shortcuts") as scan:
         msg = open_app_or_url_locally("Documentos")
@@ -74,3 +75,19 @@ def test_fuzzy_shortcut_guess_is_not_memorized() -> None:
         msg = app_launcher.open_app_or_url_locally("Documentacao")
     remember.assert_not_called()
     assert "parecido" in msg
+
+
+def test_folder_reuses_the_open_explorer_window() -> None:
+    from src.app_launcher import open_known_folder
+
+    with patch("src.app_launcher._known_folder_path", return_value="C:\\Users\\x\\Documents"), \
+         patch("src.app_launcher.os.path.isdir", return_value=True), \
+         patch("src.app_launcher._explorer_windows", return_value=[111, 222]), \
+         patch("src.app_launcher._navigate_explorer", return_value=True) as nav, \
+         patch("src.app_launcher._bring_to_front") as front, \
+         patch("src.app_launcher.subprocess.Popen") as popen:
+        msg = open_known_folder("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}")
+    nav.assert_called_once_with(111, "C:\\Users\\x\\Documents")  # the window in front
+    front.assert_called_once_with(111)
+    popen.assert_not_called()  # no extra Explorer window
+    assert "já estava aberta" in msg
