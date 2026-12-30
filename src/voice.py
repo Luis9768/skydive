@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import platform
+import socket
 import sys
 import threading
 import time
@@ -759,6 +760,32 @@ def _tool_detail(fn_call: types.FunctionCall) -> str:
     return ""
 
 
+# Internet check: a plain TCP connection to the Gemini API host (no data sent, no key).
+NET_PROBE_HOST = ("generativelanguage.googleapis.com", 443)
+NET_PROBE_TIMEOUT_SECONDS = 4.0
+NET_WATCH_INTERVAL_SECONDS = 5.0
+NET_WAIT_POLL_SECONDS = 2.0
+
+
+def _probe_internet_blocking(timeout: float = NET_PROBE_TIMEOUT_SECONDS) -> bool:
+    try:
+        with socket.create_connection(NET_PROBE_HOST, timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+async def internet_ok() -> bool:
+    """True when the Gemini API host answers. Bounded even when DNS hangs (Windows ignores
+    the socket timeout during name lookup)."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_probe_internet_blocking), NET_PROBE_TIMEOUT_SECONDS + 1.0
+        )
+    except Exception:
+        return False
+
+
 def _parse_seconds(value: Optional[str], default: float) -> float:
     """Parse protobuf duration strings such as '50s' or '1.5s'."""
     if not value:
@@ -820,6 +847,7 @@ class VoiceAssistant:
         self._active_batches: set[_CallBatch] = set()
         self._connected = False
         self._connect_failures = 0
+        self._probe_works = False  # set once the internet probe succeeds (proxies may block it)
         self._runs_by_call_id: dict[str, threading.Event] = {}
         # Floating "ouvindo / executando / confirme" pill (separate process, never captured).
         self.status = StatusIndicator(enabled=show_status)
@@ -1534,6 +1562,20 @@ class VoiceAssistant:
                     last_frame = frame
                     last_sent = time.monotonic()
 
+            async def _net_watcher() -> None:
+                """A dropped Wi-Fi/cable can leave the socket open and silent for ~40s: notice it
+                in seconds instead, so Jarvis says 'sem internet' and comes back by itself."""
+                misses = 0
+                while not self._stop_event.is_set():
+                    await asyncio.sleep(NET_WATCH_INTERVAL_SECONDS)
+                    if await internet_ok():
+                        self._probe_works = True
+                        misses = 0
+                        continue
+                    misses += 1
+                    if misses >= 2 and self._probe_works:
+                        raise ConnectionError("Sem internet.")
+
             async def _go_away_watcher() -> None:
                 while not self._stop_event.is_set():
                     await asyncio.sleep(0.2)
@@ -1546,6 +1588,7 @@ class VoiceAssistant:
                 asyncio.create_task(_send_mic()),
                 asyncio.create_task(_receive_server()),
                 asyncio.create_task(_go_away_watcher()),
+                asyncio.create_task(_net_watcher()),
             ]
             if self.stream_screen:
                 tasks.append(asyncio.create_task(_send_screen()))
@@ -1564,6 +1607,33 @@ class VoiceAssistant:
                     task.cancel()
                 # Never leave a visual loop driving the desktop across a reconnect.
                 self._cancel_active_runs()
+
+    async def _wait_for_internet(self, mic_queue: asyncio.Queue[bytes]) -> bool:
+        """If the internet is down, wait (showing it) until it is back. Returns True when it had
+        been down, False when the internet is fine (the problem is elsewhere)."""
+        if await internet_ok():
+            self._probe_works = True
+            return False
+        self._connected = False
+        console.print("[yellow]Sem internet. Volto sozinho quando a conexão voltar...[/yellow]")
+        self.status.set("reconectando", "Sem internet — volto sozinho")
+        self._clear_playback()
+        started = time.monotonic()
+        while not self._stop_event.is_set():
+            while not mic_queue.empty():  # what was said offline can't be heard: drop it
+                try:
+                    mic_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            await asyncio.sleep(NET_WAIT_POLL_SECONDS)
+            if await internet_ok():
+                self._probe_works = True
+                console.print(
+                    f"[green]Internet de volta (fora por {time.monotonic() - started:.0f}s). Reconectando...[/green]"
+                )
+                self.status.set("reconectando")
+                return True
+        return True
 
     async def run(self) -> None:
         """Start voice streaming loop with automatic session resumption."""
@@ -1656,6 +1726,11 @@ class VoiceAssistant:
                     except Exception as exc:
                         if self._stop_event.is_set():
                             break
+                        if await self._wait_for_internet(mic_queue):
+                            # The internet was down: not the model's fault. Keep the model and the
+                            # conversation (resumption handle) and reconnect right away.
+                            backoff = 0.6
+                            continue
                         if self._connected:
                             backoff = 0.6  # the session worked: a routine renewal, reconnect fast
                         else:
