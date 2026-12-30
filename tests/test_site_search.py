@@ -30,10 +30,27 @@ class FakeBrowser:
     def title(self) -> str:
         return self.tabs[-1] + " - Google Chrome"
 
+    # site in the tab title -> (home title, its search box name, title after a search)
+    SITES = {
+        "YouTube": ("YouTube", "Pesquisar", "{q} - YouTube"),
+        "Gmail": ("Caixa de entrada - Gmail", "Pesquisar e-mails", "Resultados da pesquisa - Gmail"),
+        "Google": ("Google", "Pesquisar", "{q} - Pesquisa Google"),
+    }
+
+    def site(self) -> str:
+        t = self.tabs[-1]
+        if t.endswith("YouTube"):
+            return "YouTube"
+        if t.endswith("Gmail"):
+            return "Gmail"
+        return "Google" if t == "Google" or t.endswith("Pesquisa Google") else ""
+
     def navigate(self, url: str, new_tab: bool = True) -> str:
-        title = "YouTube" if url.rstrip("/").endswith("youtube.com") else "resultado do endereço - YouTube"
-        if "mail.google" in url:
-            title = "Pesquisa - Gmail"
+        homes = {"https://www.youtube.com/": "YouTube", "https://mail.google.com/": "Caixa de entrada - Gmail",
+                 "https://www.google.com/": "Google"}
+        title = homes.get(url)
+        if title is None:  # a search address
+            title = "Pesquisa - Gmail" if "mail.google" in url else "resultado do endereço - YouTube"
         if new_tab:
             self.tabs.append(title)
         else:
@@ -47,15 +64,15 @@ class FakeBrowser:
         from src.ui_tree import UIElement
 
         els = [UIElement(1, "Barra de endereço e de pesquisa", "Campo de texto", 176, 61, 891, 85, focused=self.omnibox_focused)]
-        if self.show_box and self.tabs[-1].endswith("YouTube"):
-            els.append(UIElement(2, "Pesquisar", "Lista suspensa", 296, 113, 641, 137))
+        if self.show_box and self.site():
+            els.append(UIElement(2, self.SITES[self.site()][1], "Lista suspensa", 296, 113, 641, 137))
         return els
 
     def press(self, key: str) -> None:
         self.keys.append(key)
         typed_in_page = "click" in self.keys or "divide" in self.keys
-        if key == "enter" and self.box_works and typed_in_page:
-            self.tabs[-1] = f"{self.pasted[-1]} - YouTube"
+        if key == "enter" and self.box_works and typed_in_page and self.site():
+            self.tabs[-1] = self.SITES[self.site()][2].format(q=self.pasted[-1])
 
 
 @pytest.fixture
@@ -111,10 +128,25 @@ def test_when_the_box_does_not_respond_the_same_tab_goes_by_address(browser: Any
     assert "endereço" in msg
 
 
-def test_gmail_goes_by_address_and_reuses_its_tab(browser: Any) -> None:
-    fb = browser(["Caixa de entrada (3) - Gmail"])
-    ss.search_on_site("e-mail", "from:Ana contrato")
-    assert fb.tabs == ["Pesquisa - Gmail"] and "click" not in fb.keys
+def test_gmail_is_searched_in_its_own_box_in_the_open_tab(browser: Any) -> None:
+    fb = browser(["Caixa de entrada (3) - Gmail"])  # the account on screen, not /u/0 of an address
+    msg = ss.search_on_site("e-mail", "from:Ana contrato")
+    assert fb.tabs == ["Resultados da pesquisa - Gmail"] and fb.keys[0] == "click"
+    assert fb.pasted == ["from:Ana contrato"] and "caixa de busca" in msg
+
+
+def test_any_site_opens_its_home_then_uses_its_box(browser: Any) -> None:
+    fb = browser(["Nova guia"])
+    ss.search_on_site("google", "previsão do tempo")
+    assert fb.tabs == ["previsão do tempo - Pesquisa Google"] and fb.keys[0] == "click"
+
+
+def test_site_without_a_search_box_goes_by_address_in_the_same_tab(browser: Any) -> None:
+    fb = browser(["Caixa de entrada - Gmail"])
+    fb.show_box = False  # no box on the page (and no shortcut key for Gmail): never type blind
+    msg = ss.search_on_site("gmail", "boleto")
+    assert fb.tabs == ["Pesquisa - Gmail"] and "click" not in fb.keys and fb.pasted == []
+    assert "endereço" in msg
 
 
 def test_without_the_box_the_keypad_shortcut_is_used(browser: Any) -> None:

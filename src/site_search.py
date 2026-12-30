@@ -34,10 +34,27 @@ SITE_TITLES: dict[str, tuple[str, ...]] = {
     "maps": ("google maps",),
     "google": ("pesquisa google", "google search", "google"),
     "imagens": ("pesquisa google", "google search", "google imagens", "google images"),
+    "mercadolivre": ("mercadolivre", "mercado livre"),
 }
-SITE_HOMES = {"youtube": "https://www.youtube.com/"}
+SITE_TITLE_STARTS = {"mercadolivre": ("mercado livre",)}  # its home page title starts with the name
+# Every site is searched like a person does: open it, click ITS search box, type, Enter.
+# The search address is only the safety net (no box found, or the box did not respond).
+SITE_HOMES = {
+    "youtube": "https://www.youtube.com/",
+    "gmail": "https://mail.google.com/",
+    "drive": "https://drive.google.com/",
+    "maps": "https://www.google.com/maps",
+    "google": "https://www.google.com/",
+    "imagens": "https://www.google.com/imghp",
+    "mercadolivre": "https://www.mercadolivre.com.br/",
+}
 TYPED_SEARCH_KEY = {"youtube": "divide"}  # backup: keypad "/" puts the cursor in the search box
-SEARCH_BOX_NAMES = {"youtube": ("pesquisar", "search")}
+# Words in the accessible name of a site's search box ('Pesquisar', 'Pesquisar e-mails',
+# 'Pesquisar no Drive', 'Pesquise no Google Maps', 'Digite o que você quer encontrar'...).
+SEARCH_BOX_HINTS = ("pesquis", "search", "busca", "busque", "procur", "encontrar")
+# After a search these sites keep a generic title ('Resultados da pesquisa - Gmail').
+_RESULT_MARKS = ("resultados da pesquisa", "search results", "resultados", "results")
+_GENERIC_TITLE_SITES = {"gmail", "drive"}
 _BOX_TYPES = {"lista suspensa", "campo de texto", "combobox", "edit"}
 _ADDRESS_BAR = ("endereco", "address")
 _BLANK_TITLES = {"nova guia", "nova aba", "new tab", "sem titulo", "untitled"}
@@ -58,17 +75,27 @@ def page_title(window_title: Optional[str] = None) -> str:
 
 
 def on_site(key: str, title: str) -> bool:
-    return any(title == t or title.endswith(" " + t) for t in (_norm(x) for x in SITE_TITLES.get(key, ())))
+    if any(title == t or title.endswith(" " + t) for t in (_norm(x) for x in SITE_TITLES.get(key, ()))):
+        return True
+    return any(title.startswith(_norm(x)) for x in SITE_TITLE_STARTS.get(key, ()))
 
 
 def is_blank(title: str) -> bool:
     return title in _BLANK_TITLES or title == ""
 
 
-def shows_results(key: str, title: str, query: str) -> bool:
-    """YouTube results tab is titled '<query> - YouTube'."""
+def shows_results(key: str, title: str, query: str, before: Optional[str] = None) -> bool:
+    """Results are on screen: the tab title has the searched words ('<query> - YouTube',
+    '<query> - Pesquisa Google'), or, on sites with a generic title (Gmail, Drive), the title
+    changed to a results title after Enter."""
+    if not on_site(key, title):
+        return False
     words = [w for w in _norm(query).split() if len(w) >= 2]
-    return on_site(key, title) and bool(words) and all(w in title.split() for w in words)
+    if words and all(w in title.split() for w in words):
+        return True
+    if before is None or title == before:
+        return False
+    return key in _GENERIC_TITLE_SITES or any(m in title for m in _RESULT_MARKS)
 
 
 def _wait(cond: Callable[[], bool], timeout: float, step: float = 0.2) -> bool:
@@ -97,10 +124,10 @@ def _paste(text: str) -> None:
             pass
 
 
-def _find_box(key: str, timeout: float = 3.0) -> tuple[Optional[UIElement], bool]:
+def _find_box(key: str, timeout: float = 6.0) -> tuple[Optional[UIElement], bool]:
     """(the site's search box, whether the address bar has the cursor). Chrome builds its
-    accessibility tree on the first request, so the page content shows from the 2nd read on."""
-    names = SEARCH_BOX_NAMES.get(key, ())
+    accessibility tree on the first request, so the page content shows from the 2nd read on.
+    A page just opened can take 3-5 s to show its box: wait up to 6 s."""
     omnibox_focused = False
     end = time.monotonic() + timeout
     while True:
@@ -113,8 +140,9 @@ def _find_box(key: str, timeout: float = 3.0) -> tuple[Optional[UIElement], bool
             if any(a in name for a in _ADDRESS_BAR):
                 omnibox_bottom = el.bottom
                 omnibox_focused = el.focused
-            elif name in names and el.enabled and el.right > el.left and box is None:
-                box = el
+            elif any(h in name for h in SEARCH_BOX_HINTS) and el.enabled and el.right > el.left:
+                if box is None or el.top < box.top:  # the page's main box is the top one
+                    box = el
         if box is not None and box.top >= omnibox_bottom:
             return box, omnibox_focused
         if time.monotonic() >= end:
@@ -138,8 +166,8 @@ def _typed_search(key: str, query: str) -> bool:
             if not _browser_in_front():
                 return False
         pyautogui.click(*box.center)
-    elif omnibox_focused:
-        return False  # a shortcut key would be typed into the address bar
+    elif omnibox_focused or key not in TYPED_SEARCH_KEY:
+        return False  # no box: never type blind (it could land in the address bar)
     else:
         pyautogui.press(TYPED_SEARCH_KEY[key])
     time.sleep(0.25)
@@ -150,8 +178,9 @@ def _typed_search(key: str, query: str) -> bool:
     time.sleep(0.05)
     if not _browser_in_front():
         return False
+    before = page_title()
     pyautogui.press("enter")
-    return _wait(lambda: shows_results(key, page_title(), query), 6.0)
+    return _wait(lambda: shows_results(key, page_title(), query, before), 6.0)
 
 
 def search_on_site(site: str, query: str, focus_browser: bool = True) -> str:
@@ -193,11 +222,23 @@ def play_first_result(key: str, query: str) -> Optional[str]:
     if key != "youtube" or not _browser_in_front():
         return None
     video = None
-    end = time.monotonic() + 6.0
+    scrolled = False
+    end = time.monotonic() + 8.0
     while video is None and time.monotonic() < end:
-        els = read_window_elements(get_foreground_hwnd(), max_elements=400, timeout=2.0, name_limit=300)
+        els = read_window_elements(get_foreground_hwnd(), max_elements=900, timeout=2.5, name_limit=300)
         video = first_video(els, query)
-        if video is None:
+        if video is not None:
+            break
+        shown = [e for e in els if e.control_type.lower() in ("link", "hiperlink", "hyperlink")
+                 and _DURATION_RE.search(_norm(e.name))]
+        if shown and not scrolled and _browser_in_front():
+            # Videos are on screen but none is the one asked for (Windows only sees what is
+            # visible): scroll the results once, over the results themselves, and look again.
+            x, y = shown[0].center
+            pyautogui.scroll(-8, x=x, y=y)
+            scrolled = True
+            time.sleep(0.8)
+        else:
             time.sleep(0.4)
     if video is None or not _browser_in_front():
         return None
@@ -240,7 +281,7 @@ def _search(site: str, query: str, focus_browser: bool = True) -> str:
     blank = is_blank(title)
     where = "nesta guia" if (here or blank) else "numa guia nova"
 
-    if key in TYPED_SEARCH_KEY:
+    if key in SITE_HOMES:
         if not here:
             browser_navigate(SITE_HOMES[key], new_tab=not blank)
             if not _wait(lambda: on_site(key, page_title()), 10.0):

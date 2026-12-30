@@ -445,8 +445,9 @@ def _build_tools() -> list[types.Tool]:
                     name="search_site",
                     description=(
                         "ABRE o site e PESQUISA nele, numa guia só (reaproveita a guia do site ou uma guia vazia), "
-                        "em 1-4 s, sem visão: vídeos no YouTube (digita na caixa de busca do próprio YouTube), "
-                        "e-mails no Gmail, Google, imagens, arquivos no Drive, lugares no Maps, produtos no Mercado Livre. "
+                        "em 1-4 s, sem visão, digitando na CAIXA DE BUSCA do próprio site (como uma pessoa; o endereço "
+                        "só se o site não tiver caixa): vídeos no YouTube, e-mails no Gmail (na conta aberta na tela), "
+                        "Google, imagens, arquivos no Drive, lugares no Maps, produtos no Mercado Livre. "
                         "Já inclui abrir o site: não abra antes."
                     ),
                     parameters=types.Schema(
