@@ -2,6 +2,8 @@
 
 import ctypes
 import logging
+import math
+import random
 import platform
 import threading
 import time
@@ -264,13 +266,59 @@ def _type_text_safely(text: str) -> None:
             pass
 
 
+MOVE_FRAME_SECONDS = 1 / 120  # cursor updates per second while it travels
+
+
+def move_time(distance: float, base: float = DEFAULT_MOVE_DURATION) -> float:
+    """Short hops are quick, long ones take a little longer (like a hand): 0.08-0.30 s."""
+    return max(0.08, min(0.30, base * 0.6 + distance / 6000.0))
+
+
+def human_path(x0: float, y0: float, x1: float, y1: float, t: float, bend: float) -> tuple[float, float]:
+    """Point at time fraction t (0..1) of a gentle curve from (x0,y0) to (x1,y1): ease in and
+    out (smootherstep) along a quadratic Bezier bowed sideways by `bend` pixels. t=1 is
+    exactly the target."""
+    e = t * t * t * (t * (t * 6 - 15) + 10)
+    mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy) or 1.0
+    cx, cy = mx - dy / length * bend, my + dx / length * bend  # control point, off to one side
+    u = 1 - e
+    return u * u * x0 + 2 * u * e * cx + e * e * x1, u * u * y0 + 2 * u * e * cy + e * e * y1
+
+
 def _move_cursor_visibly(px: int, py: int, move_duration: float) -> None:
-    """Move the cursor smoothly so the user can visually follow where the agent acts."""
-    if move_duration > 0:
-        pyautogui.moveTo(px, py, duration=move_duration, tween=pyautogui.easeOutQuad)
-        time.sleep(0.04)
-    else:
+    """Glide the cursor to the target so the user can follow where the agent acts.
+
+    pyautogui.moveTo(duration=0.12) moved in ~2 jumps (it never sleeps less than 50 ms per
+    step), which looked like teleporting. Here the cursor is updated ~120 times a second along
+    a slightly curved, accelerating-then-braking path, and always ends exactly on the target.
+    Each step goes through pyautogui, so the FAILSAFE corner still aborts mid-move."""
+    if move_duration <= 0:
         pyautogui.moveTo(px, py)
+        return
+    x0, y0 = pyautogui.position()
+    distance = math.hypot(px - x0, py - y0)
+    if distance < 3:
+        pyautogui.moveTo(px, py)
+        return
+    duration = move_time(distance, move_duration)
+    bend = random.choice((-1, 1)) * min(40.0, distance * 0.08)
+    width, height = pyautogui.size()
+    start = time.perf_counter()
+    while True:
+        t = (time.perf_counter() - start) / duration
+        if t >= 1:
+            break
+        x, y = human_path(x0, y0, px, py, t, bend)
+        # In-between points stay 2 px inside the screen: the curve itself never touches a
+        # FAILSAFE corner; a user flicking the mouse to a corner is still caught next step.
+        x = min(max(round(x), 2), width - 3)
+        y = min(max(round(y), 2), height - 3)
+        pyautogui.moveTo(x, y, _pause=False)
+        time.sleep(MOVE_FRAME_SECONDS)
+    pyautogui.moveTo(px, py, _pause=False)
+    time.sleep(0.03)
 
 
 def format_action_summary(action: AgentAction, frame: ScreenFrame) -> str:

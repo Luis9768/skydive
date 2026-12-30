@@ -109,6 +109,9 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   ela mesma abre o perfil. Não chame open_chrome_profile antes.
 - Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
   resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
+- "Escreve/pede/manda pro Claude (ChatGPT, WhatsApp...) X" = digitar o TEXTO no campo de mensagem e
+  enviar. Ponha no goal o texto exato a digitar. NUNCA anexe arquivo/foto (clipe, "+") se o usuário não
+  pediu explicitamente para anexar ou mandar um arquivo. Falar de um logo/arquivo não é pedir para anexá-lo.
 - No `goal` de execute_computer_task, descreva o que clicar pelo texto visível ("campo Pesquisar",
   "conversa da Ana"); NUNCA use números de elemento, IDs ou coordenadas: eles mudam a cada tela.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
@@ -216,6 +219,9 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   ela mesma abre o perfil. Não chame open_chrome_profile antes.
 - Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
   resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
+- "Escreve/pede/manda pro Claude (ChatGPT, WhatsApp...) X" = digitar o TEXTO no campo de mensagem e
+  enviar. Ponha no goal o texto exato a digitar. NUNCA anexe arquivo/foto (clipe, "+") se o usuário não
+  pediu explicitamente para anexar ou mandar um arquivo. Falar de um logo/arquivo não é pedir para anexá-lo.
 - No `goal` de execute_computer_task, descreva o que clicar pelo texto visível ("campo Pesquisar",
   "conversa da Ana"); NUNCA use números de elemento, IDs ou coordenadas: eles mudam a cada tela.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
@@ -676,9 +682,10 @@ class ConfirmationGate:
 class _CallBatch:
     """Function calls from a single `tool_call` message, executed strictly in order."""
 
-    def __init__(self, calls: list[types.FunctionCall]) -> None:
+    def __init__(self, calls: list[types.FunctionCall], heard: str = "") -> None:
         self.calls = calls
         self.cancelled = False
+        self.heard = heard  # what the user said that led to these calls (for the local log)
 
 
 class AudioByteBuffer:
@@ -860,6 +867,7 @@ class VoiceAssistant:
         self._connected = False
         self._connect_failures = 0
         self._probe_works = False  # set once the internet probe succeeds (proxies may block it)
+        self._heard: list[str] = []  # user speech since the last tool call (local log only)
         self._runs_by_call_id: dict[str, threading.Event] = {}
         # Floating "ouvindo / executando / confirme" pill (separate process, never captured).
         self.status = StatusIndicator(enabled=show_status)
@@ -1436,7 +1444,8 @@ class VoiceAssistant:
                             bool(payload.get("ok")),
                             (time.perf_counter() - t_tool) * 1000,
                             cancelled=bool(payload.get("cancelled")),
-                            detail=_tool_detail(fn_call),
+                            detail=_tool_detail(fn_call)
+                            + (f" | ouvido: {batch.heard}" if batch.heard else ""),
                         )
                         if payload.get("emergency"):
                             self.status.set("parado", "canto da tela / Ctrl+Shift+Q")
@@ -1467,7 +1476,9 @@ class VoiceAssistant:
                     logger.warning("Lote de comandos terminou com erro: %s", task.exception())
 
             def _start_batch(calls: list[types.FunctionCall]) -> None:
-                batch = _CallBatch(calls)
+                heard = " ".join(" ".join(self._heard).split())[-300:]
+                self._heard.clear()
+                batch = _CallBatch(calls, heard)
                 active_batches.add(batch)
                 task = asyncio.create_task(_process_batch(batch))
                 batch_tasks.add(task)
@@ -1565,6 +1576,9 @@ class VoiceAssistant:
                             input_tx = getattr(server_content, "input_transcription", None)
                             if input_tx and getattr(input_tx, "text", None):
                                 console.print(f"[dim]Você: {escape(input_tx.text)}[/dim]")
+                                self._heard.append(input_tx.text)
+                                if len(self._heard) > 80:
+                                    del self._heard[:-80]
 
                             # Always show what the model says (text only in silent mode),
                             # so failures are never invisible.

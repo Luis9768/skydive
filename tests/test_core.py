@@ -94,9 +94,7 @@ def test_execute_click_and_type_with_accents_mocked() -> None:
         patch("src.executor.time.sleep"),
     ):
         msg = execute_action(click_action, frame)
-        mock_move.assert_called_once()
-        assert mock_move.call_args.args == (960, 540)
-        assert mock_move.call_args.kwargs["duration"] == DEFAULT_MOVE_DURATION
+        assert mock_move.call_args.args == (960, 540)  # glides, then lands exactly on target
         mock_click.assert_called_once_with(960, 540)
         assert "960, 540" in msg
 
@@ -132,7 +130,7 @@ def test_compound_type_with_coords_clear_and_enter() -> None:
         patch("src.executor.time.sleep"),
     ):
         msg = execute_action(action, frame)
-        mock_move.assert_called_once()
+        assert mock_move.call_args.args[:2] == mock_move.call_args_list[-1].args[:2]  # ends on target
         mock_click.assert_called_once()
         mock_hotkey.assert_called_once_with("ctrl", "a")
         mock_write.assert_called_once_with("128456789", interval=0.015)

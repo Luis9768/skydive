@@ -202,7 +202,7 @@ def record_call(
 def record_tool(tool: str, ok: Optional[bool], latency_ms: float, cancelled: bool = False, detail: str = "") -> None:
     _write(
         "INSERT INTO voice_tools (ts, tool, ok, cancelled, latency_ms, detail) VALUES (?,?,?,?,?,?)",
-        (time.time(), tool, None if ok is None else int(ok), int(cancelled), int(latency_ms), detail[:200]),
+        (time.time(), tool, None if ok is None else int(ok), int(cancelled), int(latency_ms), detail[:600]),
     )
 
 
