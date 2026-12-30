@@ -115,7 +115,7 @@ _ARR_LENGTH = 3
 _ARR_GET = 4
 
 
-def _read_tree(hwnd: int, max_elements: int) -> list[UIElement]:
+def _read_tree(hwnd: int, max_elements: int, name_limit: int = 60) -> list[UIElement]:
     ole32 = ctypes.windll.ole32
     oleaut32 = ctypes.windll.oleaut32
     oleaut32.SysFreeString.argtypes = [c_void_p]
@@ -188,7 +188,7 @@ def _read_tree(hwnd: int, max_elements: int) -> list[UIElement]:
                 out.append(
                     UIElement(
                         element_id=len(out) + 1,
-                        name=name[:60],
+                        name=name[:name_limit],
                         control_type=CONTROL_TYPES.get(ctype.value, "Controle"),
                         left=rect.left, top=rect.top, right=rect.right, bottom=rect.bottom,
                         enabled=bool(enabled.value),
@@ -208,9 +208,10 @@ def _read_tree(hwnd: int, max_elements: int) -> list[UIElement]:
 
 
 def read_window_elements(
-    hwnd: Optional[int], max_elements: int = 80, timeout: float = 1.2
+    hwnd: Optional[int], max_elements: int = 80, timeout: float = 1.2, name_limit: int = 60
 ) -> list[UIElement]:
     """Return visible interactive controls of `hwnd`, or [] on any error/timeout.
+    Names are cut at `name_limit` characters (short for the model's prompt).
 
     Runs in a helper thread with a hard timeout so a slow/hung app can never stall a step.
     """
@@ -220,7 +221,7 @@ def read_window_elements(
 
     def _work() -> None:
         try:
-            result.append(_read_tree(hwnd, max_elements))
+            result.append(_read_tree(hwnd, max_elements, name_limit))
         except Exception as exc:
             logger.debug("UIA indisponível: %s", exc)
 

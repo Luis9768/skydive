@@ -153,3 +153,20 @@ def test_watcher_never_fires_where_the_probe_never_worked(monkeypatch: pytest.Mo
     with pytest.raises(ConnectionError) as err:  # the script ending, not the watcher
         asyncio.run(asyncio.wait_for(a._run_session(asyncio.Queue()), 2))
     assert "Sem internet" not in str(err.value)
+
+
+def test_visual_time_limit_stops_a_task_going_in_circles() -> None:
+    import threading
+    import time as _time
+
+    def _circles(goal: str, cancel_event: threading.Event, confirm: Any) -> TaskRunResult:
+        cancel_event.wait(5)  # would run 5 s; the limit stops it first
+        return TaskRunResult(exit_code=130, success=False, steps_used=9, summary="Interrompido.")
+
+    a = VoiceAssistant(task_runner=_circles, api_key="k", show_status=False, stream_screen=False)
+    from src.voice import _CallBatch
+
+    started = _time.monotonic()
+    payload = asyncio.run(a._run_visual_task("clicar", _CallBatch([]), asyncio.Lock(), None, time_limit=0.3))
+    assert _time.monotonic() - started < 2
+    assert payload["ok"] is False and "cancelled" not in payload and "Parei depois de" in str(payload["summary"])

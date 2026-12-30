@@ -100,12 +100,17 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
   ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
   open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- Em `query` vai só o que o usuário quer achar, do jeito que ele falou/soletrou (ex.: "MC Kadu",
+  "MC Ryan SP tubarão te amo"); não acrescente "música", "vídeo", "clipe". Se ele corrigir a grafia
+  ("é com K"), pesquise de novo com a grafia corrigida e nada mais.
 - "Pesquisa X e coloca pra tocar" / "toca a música X" / "abre o vídeo de X" = UMA chamada `search_site`
   site=youtube com `play_first`=true (pesquisa e abre o primeiro vídeo). Não esqueça de tocar.
 - "Abre o Chrome no perfil X, entra no YouTube e pesquisa/toca Y" = só `search_site` com profile=X:
   ela mesma abre o perfil. Não chame open_chrome_profile antes.
 - Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
   resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
+- No `goal` de execute_computer_task, descreva o que clicar pelo texto visível ("campo Pesquisar",
+  "conversa da Ana"); NUNCA use números de elemento, IDs ou coordenadas: eles mudam a cada tela.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
   (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
   estiver aberto. NUNCA pesquise com browser_navigate.
@@ -202,12 +207,17 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
   ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
   open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- Em `query` vai só o que o usuário quer achar, do jeito que ele falou/soletrou (ex.: "MC Kadu",
+  "MC Ryan SP tubarão te amo"); não acrescente "música", "vídeo", "clipe". Se ele corrigir a grafia
+  ("é com K"), pesquise de novo com a grafia corrigida e nada mais.
 - "Pesquisa X e coloca pra tocar" / "toca a música X" / "abre o vídeo de X" = UMA chamada `search_site`
   site=youtube com `play_first`=true (pesquisa e abre o primeiro vídeo). Não esqueça de tocar.
 - "Abre o Chrome no perfil X, entra no YouTube e pesquisa/toca Y" = só `search_site` com profile=X:
   ela mesma abre o perfil. Não chame open_chrome_profile antes.
 - Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
   resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
+- No `goal` de execute_computer_task, descreva o que clicar pelo texto visível ("campo Pesquisar",
+  "conversa da Ana"); NUNCA use números de elemento, IDs ou coordenadas: eles mudam a cada tela.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
   (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
   estiver aberto. NUNCA pesquise com browser_navigate.
@@ -761,6 +771,7 @@ def _tool_detail(fn_call: types.FunctionCall) -> str:
 
 
 # Internet check: a plain TCP connection to the Gemini API host (no data sent, no key).
+PLAY_FIRST_TIME_LIMIT_SECONDS = 25.0  # opening the first video is 1-2 clicks
 NET_PROBE_HOST = ("generativelanguage.googleapis.com", 443)
 NET_PROBE_TIMEOUT_SECONDS = 4.0
 NET_WATCH_INTERVAL_SECONDS = 5.0
@@ -940,10 +951,12 @@ class VoiceAssistant:
         return "\n### Perfis do Chrome neste computador (use o nome entre aspas)\n" + describe_chrome_profiles(profiles) + "\n"
 
     @staticmethod
-    def _known_facts_block(limit: int = 12) -> str:
+    def _known_facts_block(limit: int = 8) -> str:
         """Facts learned about this PC by past tasks (bounded, so the prompt stays small)."""
         try:
-            facts = EpisodicMemory().top_facts(limit)
+            memory = EpisodicMemory()
+            memory.purge_volatile_facts()  # screen-specific "facts" (element numbers) mislead
+            facts = memory.top_facts(limit)
         except Exception:
             return ""
         if not facts:
@@ -966,8 +979,10 @@ class VoiceAssistant:
             ),
             tools=_build_tools(),
             context_window_compression=types.ContextWindowCompressionConfig(
-                trigger_tokens=100_000,
-                sliding_window=types.SlidingWindow(target_tokens=12_800),
+                # Screen frames pile up fast (57k tokens in one morning): summarise early so every
+                # turn stays cheap and the model is not distracted by old screens.
+                trigger_tokens=32_000,
+                sliding_window=types.SlidingWindow(target_tokens=16_000),
             ),
             session_resumption=types.SessionResumptionConfig(handle=self._session_handle),
             input_audio_transcription=types.AudioTranscriptionConfig(),
@@ -994,8 +1009,10 @@ class VoiceAssistant:
         visual_lock: asyncio.Lock,
         call_id: Optional[str],
         user_confirmed: bool = False,
+        time_limit: Optional[float] = None,
     ) -> dict[str, object]:
-        """Run one vision loop with its own cancel event; only one visual loop at a time."""
+        """Run one vision loop with its own cancel event; only one visual loop at a time.
+        `time_limit` stops a small task (one click) that starts going around in circles."""
         # A new visual command means the user moved on: an unanswered confirmation of the
         # previous task must not hold this one in the queue for up to 30s.
         stale = self.confirm_gate.resolve(False)
@@ -1023,6 +1040,13 @@ class VoiceAssistant:
             fut = asyncio.ensure_future(
                 asyncio.to_thread(self.task_runner, goal, cancel_event, _confirm)
             )
+            limit_hit: list[bool] = []
+
+            def _time_is_up() -> None:
+                limit_hit.append(True)
+                cancel_event.set()
+
+            limit_timer = asyncio.get_running_loop().call_later(time_limit, _time_is_up) if time_limit else None
             try:
                 result: TaskRunResult = await asyncio.wait_for(
                     asyncio.shield(fut), timeout=TASK_TIMEOUT_SECONDS
@@ -1040,6 +1064,8 @@ class VoiceAssistant:
                 cancel_event.set()
                 raise
             finally:
+                if limit_timer is not None:
+                    limit_timer.cancel()
                 self._active_runs.discard(cancel_event)
                 if call_id:
                     self._runs_by_call_id.pop(call_id, None)
@@ -1051,6 +1077,13 @@ class VoiceAssistant:
                 "summary": result.summary,
                 "last_thought": result.last_thought,
             }
+            if limit_hit and not result.success:
+                # Our own time limit, not the user: a plain failure the model can report.
+                payload["ok"] = False
+                payload["summary"] = (
+                    f"Parei depois de {time_limit:.0f}s sem conseguir (para não ficar rodando). {result.summary}"
+                ).strip()
+                return payload
             if result.exit_code == 130 or cancel_event.is_set():
                 # Stopped by voice, Ctrl+Shift+Q or FAILSAFE: a cancellation, never a retry hint.
                 payload["cancelled"] = True
@@ -1240,13 +1273,32 @@ class VoiceAssistant:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
             console.print(f"[{'green' if ok else 'yellow'}]{escape(msg)}[/]")
             if ok and play_first:
-                # Same request, no second step for the model to forget: vision clicks the first
-                # real video (YouTube pages vary too much — ads, artist cards, Shorts — to do it blind).
+                # Same request, no second step for the model to forget. First the exact way: the
+                # video links as Windows sees them (title + length); vision only if that fails.
+                from src.site_search import clean_query, play_first_result
+
+                shown = clean_query("youtube", query)
+
+                def _play_locked() -> Optional[str]:
+                    with actuation(FAST_LOCK_TIMEOUT_SECONDS):
+                        return play_first_result("youtube", shown)
+
+                try:
+                    title = await asyncio.wait_for(asyncio.to_thread(_play_locked), timeout=20.0)
+                except Exception:
+                    title = None
+                if title:
+                    msg = f"{msg} Vídeo aberto e tocando: '{title}'."
+                    console.print(f"[green]{escape(msg)}[/green]")
+                    return {"ok": True, "status": msg, "summary": msg}
                 played = await self._run_visual_task(
-                    "Na página de resultados do YouTube que está na tela, clicar no título do primeiro VÍDEO "
-                    "da lista para ele começar a tocar. Não clique em anúncio (Patrocinado), canal, playlist, "
-                    "Mix nem Shorts. Termine quando o vídeo estiver aberto.",
-                    batch, visual_lock, fn_call.id,
+                    f"Na página de resultados do YouTube que está na tela (pesquisa: '{shown}'), clicar no "
+                    f"título do primeiro VÍDEO que seja de '{shown}' (o nome pedido aparece no título ou no "
+                    "canal do vídeo), para ele começar a tocar. Pule anúncio (Patrocinado), canal, playlist, "
+                    "Mix, Shorts e vídeos de outros artistas. Se nenhum vídeo na tela for do que foi pedido, "
+                    "termine sem clicar e diga isso. É 1 clique (no máximo role a página uma vez): não entre em "
+                    "canais nem faça outra pesquisa. Termine quando o vídeo estiver aberto.",
+                    batch, visual_lock, fn_call.id, time_limit=PLAY_FIRST_TIME_LIMIT_SECONDS,
                 )
                 played_msg = str(played.get("summary", ""))
                 msg = f"{msg} Tocar o primeiro vídeo: {played_msg}" if played.get("ok") else (

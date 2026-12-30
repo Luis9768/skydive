@@ -22,6 +22,27 @@ def _norm_tokens(text: str) -> set[str]:
     return {t for t in re.split(r"[^a-z0-9]+", deaccented) if len(t) >= 3 and t not in _STOPWORDS}
 
 
+# Screen-specific details change every time a page loads: element numbers from the
+# accessibility tree ('elemento 28', 'ID 13'), pixel positions ('y=26'), a spreadsheet row
+# ('linha 39'). Learned as "facts" they mislead later tasks, so they are never kept or used.
+_VOLATILE_RE = re.compile(
+    r"(?i)\b(?:id|ids|element_id|elemento|elementos)\b|\b[xy]\s*=\s*\d+|\blinha\s+\d+"
+)
+_VOLATILE_PART_RE = re.compile(
+    r"(?i)\s*\(\s*(?:id|element_id|elemento)\s*\d+\s*\)|\b(?:id|element_id|elemento)\s*\d+"
+)
+
+
+def is_volatile_fact(text: str) -> bool:
+    """True when the 'fact' only describes one screen (element numbers, pixels, rows)."""
+    return bool(_VOLATILE_RE.search(text or ""))
+
+
+def scrub_volatile(text: str) -> str:
+    """Drop element numbers from a past goal ('clicar no campo (elemento 28)' -> 'clicar no campo')."""
+    return " ".join(_VOLATILE_PART_RE.sub("", text or "").split())
+
+
 def _norm_key(text: str) -> str:
     return " ".join(sorted(_norm_tokens(text)))
 
@@ -103,9 +124,9 @@ class EpisodicMemory:
             hay = _norm_tokens(f"{past_goal} {past_summary} {past_notes}")
             hits = len(tokens & hay)
             if hits > 0:
-                tip = f"Objetivo anterior: {past_goal} -> {past_summary}"
+                tip = f"Objetivo anterior: {scrub_volatile(past_goal)} -> {scrub_volatile(past_summary)}"
                 if past_notes:
-                    tip += f" (Notas: {past_notes})"
+                    tip += f" (Notas: {scrub_volatile(past_notes)})"
                 scored.append((hits, tip))
 
         scored.sort(key=lambda item: item[0], reverse=True)
@@ -120,7 +141,7 @@ class EpisodicMemory:
             for fact in facts:
                 cleaned = " ".join(fact.split())[:300]
                 key = _norm_key(cleaned)
-                if not cleaned or not key:
+                if not cleaned or not key or is_volatile_fact(cleaned):
                     continue
                 cur = conn.execute(
                     "UPDATE computer_facts SET updated_at = ?, fact = ? WHERE norm_key = ?",
@@ -153,6 +174,8 @@ class EpisodicMemory:
             return []
         scored: list[tuple[int, int, int, str]] = []
         for fid, fact, source_goal, hits in rows:
+            if is_volatile_fact(fact):
+                continue
             overlap = len(tokens & _norm_tokens(f"{fact} {source_goal}")) if tokens else 0
             if overlap > 0:
                 scored.append((overlap, hits, fid, fact))
@@ -174,12 +197,22 @@ class EpisodicMemory:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT fact FROM computer_facts ORDER BY hits DESC, updated_at DESC LIMIT ?",
-                    (limit,),
+                    "SELECT fact FROM computer_facts ORDER BY hits DESC, updated_at DESC"
                 ).fetchall()
         except Exception:
             return []
-        return [r[0] for r in rows]
+        return [r[0] for r in rows if not is_volatile_fact(r[0])][:limit]
+
+    def purge_volatile_facts(self) -> int:
+        """Delete stored facts that only describe one screen. Returns how many were removed."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute("SELECT id, fact FROM computer_facts").fetchall()
+                bad = [(fid,) for fid, fact in rows if is_volatile_fact(fact)]
+                conn.executemany("DELETE FROM computer_facts WHERE id = ?", bad)
+            return len(bad)
+        except Exception:
+            return 0
 
     # ------------------------------------------------------------------ app aliases
     def remember_app(self, query: str, resolved_name: str, location: str, kind: str) -> None:

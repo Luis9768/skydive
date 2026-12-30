@@ -87,8 +87,8 @@ def browser(monkeypatch):  # noqa: ANN001, ANN201
 def test_youtube_tab_already_open_is_reused_and_searched_by_the_box(browser: Any) -> None:
     fb = browser(["(8521) YouTube"])
     msg = ss.search_on_site("youtube", "música telefone mudo")
-    assert fb.tabs == ["música telefone mudo - YouTube"]  # one tab, searched in place
-    assert fb.keys[0] == "click" and fb.pasted == ["música telefone mudo"]
+    assert fb.tabs == ["telefone mudo - YouTube"]  # one tab, searched in place, no filler word
+    assert fb.keys[0] == "click" and fb.pasted == ["telefone mudo"]
     assert "caixa de busca" in msg and "nesta guia" in msg
 
 
@@ -130,3 +130,38 @@ def test_never_types_a_shortcut_into_the_address_bar(browser: Any) -> None:
     msg = ss.search_on_site("youtube", "receita de bolo")
     assert "divide" not in fb.keys and fb.tabs == ["resultado do endereço - YouTube"] and "endereço" in msg
 
+
+
+def test_youtube_query_drops_filler_words_only() -> None:
+    assert ss.clean_query("youtube", "música MC Kadu") == "MC Kadu"
+    assert ss.clean_query("youtube", "vídeo de piada") == "de piada"
+    assert ss.clean_query("youtube", "música") == "música"  # nothing else: keep as said
+    assert ss.clean_query("google", "música MC Kadu") == "música MC Kadu"
+
+
+def _links(*names: str):  # noqa: ANN202
+    from src.ui_tree import UIElement
+
+    return [UIElement(i, n, "Link", 600, 200 + 60 * i, 960, 240 + 60 * i) for i, n in enumerate(names)]
+
+
+def test_first_video_skips_artist_card_channel_and_other_artists() -> None:
+    page = _links(  # real names Chrome gave for a 'MC Kadu' search (artist card on top)
+        "Mc Kadu", "Ver canal", "Mix", "YouTube Music",
+        "O AMOR NÃO PAGA AS CONTAS - MC Lele JP, Ryan SP, Meno K (DJ Oreia) 5 minutos e 58 segundos",
+        "START FUNK",
+        "MC KADU - BONDE DO 7 - DJ GLENNER 2 minutos e 40 segundos",
+        "Acessar o canal MC Kadu Oficial",
+    )
+    assert ss.first_video(page, "MC Kadu").name.startswith("MC KADU - BONDE DO 7")
+
+
+def test_first_video_list_layout_and_no_match() -> None:
+    page = _links(
+        "MOSTRA ESSES PEITO NO TETO SOLAR - MC Ryan SP, MC Meno K 7 minutos e 2 segundos",
+        "Acessar o canal SEGUE O FUNK",
+        "Patrocinado MC Ryan SP ao vivo 1 minuto",
+    )
+    assert ss.first_video(page, "música mais recente MC Ryan SP").name.startswith("MOSTRA ESSES")
+    assert ss.first_video(page, "receita de bolo") is None  # old page / nothing matching: vision decides
+    assert ss.first_video(_links("MC Ryan SP", "Ver canal"), "MC Ryan SP") is None  # card only

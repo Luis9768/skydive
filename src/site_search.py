@@ -159,9 +159,73 @@ def search_on_site(site: str, query: str, focus_browser: bool = True) -> str:
     return _search(site, query, focus_browser)
 
 
+# A video title link on a YouTube results page ends with its length, as Chrome exposes it to
+# accessibility ("... 2 minutos e 40 segundos"). The artist card, channel and sidebar links
+# never do, which is what tells a playable video apart from them.
+_DURATION_RE = re.compile(r"\b\d+\s+(?:segundos?|minutos?|horas?|seconds?|minutes?|hours?)\b")
+_WEAK_WORDS = {
+    "musica", "musicas", "mais", "recente", "recentes", "nova", "novo", "novas", "ultima", "ultimo",
+    "video", "videos", "clipe", "oficial", "the", "com", "sem", "para", "pra", "uma", "dos", "das", "que",
+    "famosa", "famoso", "tocada", "tocadas", "melhor", "melhores",
+}
+
+
+def first_video(elements: list[UIElement], query: str) -> Optional[UIElement]:
+    """First playable video (reading order) whose title, or the channel link after it, has a
+    meaningful word of the search. None when the page shows no such video (yet)."""
+    key_words = {w for w in _norm(query).split() if len(w) >= 3 and w not in _WEAK_WORDS}
+    links = [e for e in elements if e.control_type.lower() in ("link", "hiperlink", "hyperlink") and e.name.strip()]
+    found: list[UIElement] = []
+    for i, cur in enumerate(links):
+        name = _norm(cur.name)
+        if not _DURATION_RE.search(name) or "patrocinad" in name or "sponsored" in name:
+            continue
+        after = _norm(links[i + 1].name) if i + 1 < len(links) else ""
+        if key_words and not key_words & set(f"{name} {after}".split()):
+            continue
+        found.append(cur)
+    return min(found, key=lambda e: (e.top // 24, e.left)) if found else None
+
+
+def play_first_result(key: str, query: str) -> Optional[str]:
+    """On a YouTube results page in front, click the first matching video. Returns its title
+    once the tab shows it, or None (then the caller falls back to vision)."""
+    if key != "youtube" or not _browser_in_front():
+        return None
+    video = None
+    end = time.monotonic() + 6.0
+    while video is None and time.monotonic() < end:
+        els = read_window_elements(get_foreground_hwnd(), max_elements=400, timeout=2.0, name_limit=300)
+        video = first_video(els, query)
+        if video is None:
+            time.sleep(0.4)
+    if video is None or not _browser_in_front():
+        return None
+    title = _DURATION_RE.split(video.name)[0].strip()
+    pyautogui.click(*video.center)
+    words = [w for w in _norm(title).split() if len(w) >= 3][:3]
+    if _wait(lambda: on_site(key, page_title()) and all(w in page_title() for w in words), 6.0):
+        return title
+    return None
+
+
+_YT_FILLER = {"musica", "musicas", "video", "videos", "clipe", "clip"}
+
+
+def clean_query(key: str, query: str) -> str:
+    """On YouTube, 'música MC Kadu' puts the artist's channel card first and the first video can
+    be anyone's; 'MC Kadu' lists his songs. Drop those filler words (keeps the rest as said)."""
+    if key != "youtube":
+        return query.strip()
+    words = query.split()
+    kept = [w for w in words if _norm(w) not in _YT_FILLER]
+    return " ".join(kept) if kept else query.strip()
+
+
 def _search(site: str, query: str, focus_browser: bool = True) -> str:
     """Search `query` on `site` in one tab of the browser in front. Returns a message for the voice."""
     key = site_key(site)
+    query = clean_query(key, query)
     url = search_url(site, query)
 
     if focus_browser:
