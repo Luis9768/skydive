@@ -130,7 +130,9 @@ def test_compound_type_with_coords_clear_and_enter() -> None:
         patch("src.executor.time.sleep"),
     ):
         msg = execute_action(action, frame)
-        assert mock_move.call_args.args[:2] == mock_move.call_args_list[-1].args[:2]  # ends on target
+        from src.executor import normalized_to_screen
+
+        assert mock_move.call_args.args == normalized_to_screen(250, 500, frame)  # lands on target
         mock_click.assert_called_once()
         mock_hotkey.assert_called_once_with("ctrl", "a")
         mock_write.assert_called_once_with("128456789", interval=0.015)

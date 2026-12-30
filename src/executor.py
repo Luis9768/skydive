@@ -76,6 +76,10 @@ def actuation_sequence() -> int:
     return _actuation_seq
 
 _KEY_ALIASES: dict[str, str] = {
+    # media keys (music/video) as the model may write them -> pyautogui names
+    "mediaplaypause": "playpause", "play": "playpause",
+    "medianexttrack": "nexttrack", "next": "nexttrack",
+    "mediaprevioustrack": "prevtrack", "mediaprevtrack": "prevtrack", "previoustrack": "prevtrack",
     "control": "ctrl",
     "lctrl": "ctrlleft",
     "rctrl": "ctrlright",

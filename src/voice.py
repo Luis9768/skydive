@@ -73,7 +73,7 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
 3. **Confirmação de ações irreversíveis**: quando o usuário disser "confirma", "pode enviar", "pode apagar" ou "sim, pode", chame `confirm_pending_action` com `approve=true`; se disser "não", "não envia" ou "deixa", chame com `approve=false`.
 4. **Escolha da ferramenta (PRIORIZE VELOCIDADE MÁXIMA)**:
    - `browser_navigate`: use IMEDIATAMENTE para abrir qualquer site, portal ou busca no Google (ex: "entra no Globo Esporte", "vai no YouTube", "pesquisa X"). Executa em <0,3s sem loop de visão!
-   - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título).
+   - `quick_action`: use IMEDIATAMENTE para ações de teclado ou janela sem precisar olhar a tela (ex: **nova aba vazia** `["ctrl", "t"]`, fechar aba `["ctrl", "w"]`, voltar `["alt", "left"]`, atualizar `["f5"]`, focar/minimizar/maximizar janela por título); música/vídeo tocando: pausar, despausar, continuar = ["playpause"]; próxima = ["nexttrack"]; anterior = ["prevtrack"] (teclas de mídia: funcionam no YouTube/Spotify sem foco e sem olhar a tela, NUNCA use execute_computer_task nem espaço para isso).
    - `system_volume`: volume EXATO do Windows (ex: "volume em 25" → percent=25, "aumenta o som" → delta=10, "muta" → mute=true). NUNCA use execute_computer_task para volume.
    - `open_app_or_url`: abertura instantânea universal para **qualquer** aplicativo instalado, pasta/arquivo da Área de Trabalho ou site.
    - `fill_document` / `read_document` / `undo_document`: preencher, ler ou desfazer o preenchimento de um documento Word (.docx).
@@ -184,7 +184,7 @@ Seja direto e natural, com respostas curtas.
 Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, é só o seu nome, não faz parte do comando.
 - `browser_navigate`: abrir sites ou buscas no navegador já aberto.
 - `search_site`: abrir um site e pesquisar nele, numa guia só (Gmail, YouTube, Google, Drive, Maps, Mercado Livre).
-- `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]; próxima guia / guia do lado = ["ctrl", "tab"]; guia anterior = ["ctrl", "shift", "tab"]), rolagem e foco/minimizar/maximizar janelas.
+- `quick_action`: atalhos de teclado (nova aba vazia = ["ctrl", "t"]; próxima guia / guia do lado = ["ctrl", "tab"]; guia anterior = ["ctrl", "shift", "tab"]), rolagem e foco/minimizar/maximizar janelas; música/vídeo tocando: pausar, despausar, continuar = ["playpause"]; próxima = ["nexttrack"]; anterior = ["prevtrack"] (teclas de mídia: funcionam no YouTube/Spotify sem foco e sem olhar a tela, NUNCA use execute_computer_task nem espaço para isso).
 - `system_volume`: volume exato do Windows (percent, delta ou mute).
 - `open_app_or_url`: abrir qualquer aplicativo, item da Área de Trabalho ou site.
 - `execute_computer_task`: interações visuais (clicar, ler, preencher) que exigem olhar a tela.
@@ -342,7 +342,9 @@ def _build_tools() -> list[types.Tool]:
                                 description=(
                                     "Teclas para hotkey, ex: ['ctrl', 't'] nova guia, ['ctrl', 'tab'] próxima guia/guia do lado, "
                                     "['ctrl', 'shift', 'tab'] guia anterior, ['ctrl', '1'] primeira guia, ['ctrl', 'w'], ['alt', 'f4']. "
-                                    "Nomes sem '_': 'pagedown', 'pageup', 'left', 'right'."
+                                    "Nomes sem '_': 'pagedown', 'pageup', 'left', 'right'. "
+                                    "Mídia (música/vídeo): ['playpause'] pausar/continuar, ['nexttrack'] próxima, "
+                                    "['prevtrack'] anterior."
                                 ),
                             ),
                             "window_title": types.Schema(
