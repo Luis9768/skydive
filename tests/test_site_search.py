@@ -129,3 +129,4 @@ def test_never_types_a_shortcut_into_the_address_bar(browser: Any) -> None:
     fb.show_box, fb.omnibox_focused = False, True
     msg = ss.search_on_site("youtube", "receita de bolo")
     assert "divide" not in fb.keys and fb.tabs == ["resultado do endereço - YouTube"] and "endereço" in msg
+

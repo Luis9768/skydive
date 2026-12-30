@@ -156,6 +156,11 @@ def _typed_search(key: str, query: str) -> bool:
 
 def search_on_site(site: str, query: str, focus_browser: bool = True) -> str:
     """Search `query` on `site` in one tab of the browser in front. Returns a message for the voice."""
+    return _search(site, query, focus_browser)
+
+
+def _search(site: str, query: str, focus_browser: bool = True) -> str:
+    """Search `query` on `site` in one tab of the browser in front. Returns a message for the voice."""
     key = site_key(site)
     url = search_url(site, query)
 

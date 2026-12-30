@@ -99,6 +99,12 @@ Seu nome é Jarvis: quando o usuário disser "Jarvis" antes ou depois da ordem, 
   não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
   ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
   open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- "Pesquisa X e coloca pra tocar" / "toca a música X" / "abre o vídeo de X" = UMA chamada `search_site`
+  site=youtube com `play_first`=true (pesquisa e abre o primeiro vídeo). Não esqueça de tocar.
+- "Abre o Chrome no perfil X, entra no YouTube e pesquisa/toca Y" = só `search_site` com profile=X:
+  ela mesma abre o perfil. Não chame open_chrome_profile antes.
+- Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
+  resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
   (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
   estiver aberto. NUNCA pesquise com browser_navigate.
@@ -195,6 +201,12 @@ Nunca diga que uma tarefa foi concluída antes de receber o resultado da ferrame
   não abra o Gmail antes. "Abre o YouTube e pesquisa X" = UMA chamada `search_site` (site=youtube):
   ela mesma abre o site (reaproveitando a guia) e pesquisa. NUNCA abra o site antes com
   open_app_or_url/browser_navigate/open_chrome_profile: isso cria uma guia a mais.
+- "Pesquisa X e coloca pra tocar" / "toca a música X" / "abre o vídeo de X" = UMA chamada `search_site`
+  site=youtube com `play_first`=true (pesquisa e abre o primeiro vídeo). Não esqueça de tocar.
+- "Abre o Chrome no perfil X, entra no YouTube e pesquisa/toca Y" = só `search_site` com profile=X:
+  ela mesma abre o perfil. Não chame open_chrome_profile antes.
+- Pedido com várias etapas (ex.: "toca X e deixa no volume 20"): chame TODAS as ferramentas na MESMA
+  resposta (ex.: `system_volume` + `search_site`). Nunca termine com uma etapa faltando.
 - "Pesquisa aí X" / "procura X" sem dizer o site = `search_site` com o site que está ABERTO na tela
   (guia do YouTube na frente → site=youtube; Gmail → site=gmail). Só use site=google se nenhum desses
   estiver aberto. NUNCA pesquise com browser_navigate.
@@ -443,9 +455,15 @@ def _build_tools() -> list[types.Tool]:
                                     "'from:ana termos de responsabilidade'."
                                 ),
                             ),
+                            "play_first": types.Schema(
+                                type=types.Type.BOOLEAN,
+                                description="true quando o usuário pedir para TOCAR/COLOCAR/ABRIR a música ou o vídeo "
+                                "(abre o primeiro resultado do YouTube).",
+                            ),
                             "profile": types.Schema(
                                 type=types.Type.STRING,
-                                description="Opcional: perfil do Chrome onde pesquisar (ex: e-mail do trabalho).",
+                                description="Opcional: perfil do Chrome onde pesquisar (ex: e-mail do trabalho). "
+                                "Já abre/traz esse perfil: não chame open_chrome_profile antes.",
                             ),
                         },
                         required=["site", "query"],
@@ -1166,6 +1184,7 @@ class VoiceAssistant:
             site = str(args.get("site", "google")).strip()
             query = str(args.get("query", "")).strip()
             profile = str(args.get("profile") or "").strip()
+            play_first = bool(args.get("play_first", False))
             if not query:
                 return {"ok": False, "summary": "Informe o que pesquisar (query)."}
             console.print(f"\n[bold green]Pesquisa no site:[/bold green] {escape(site)} → {escape(query)}")
@@ -1192,6 +1211,20 @@ class VoiceAssistant:
             except Exception as exc:
                 return {"ok": False, "summary": str(exc) or type(exc).__name__}
             console.print(f"[{'green' if ok else 'yellow'}]{escape(msg)}[/]")
+            if ok and play_first:
+                # Same request, no second step for the model to forget: vision clicks the first
+                # real video (YouTube pages vary too much — ads, artist cards, Shorts — to do it blind).
+                played = await self._run_visual_task(
+                    "Na página de resultados do YouTube que está na tela, clicar no título do primeiro VÍDEO "
+                    "da lista para ele começar a tocar. Não clique em anúncio (Patrocinado), canal, playlist, "
+                    "Mix nem Shorts. Termine quando o vídeo estiver aberto.",
+                    batch, visual_lock, fn_call.id,
+                )
+                played_msg = str(played.get("summary", ""))
+                msg = f"{msg} Tocar o primeiro vídeo: {played_msg}" if played.get("ok") else (
+                    f"{msg} Pesquisa feita, mas não consegui abrir o vídeo: {played_msg}"
+                )
+                return {"ok": bool(played.get("ok")), "status": msg, "summary": msg}
             return {"ok": ok, "status": msg, "summary": msg}
 
         if fn_call.name == "open_chrome_profile":
@@ -1307,6 +1340,16 @@ class VoiceAssistant:
                             logger.exception("Falha ao executar %s", fn_call.name)
                             payload = {"ok": False, "summary": f"Erro interno: {exc}"}
                         payload["queued_remaining"] = remaining
+                        if (
+                            remaining == 0
+                            and payload.get("ok")
+                            and not payload.get("needs_followup")
+                            and fn_call.name in FAST_TOOLS
+                        ):
+                            payload["summary"] = (
+                                f"{payload.get('summary', '')} Etapa concluída. Se o pedido do usuário tinha MAIS "
+                                "etapas (pesquisar, tocar, volume, clicar...), chame a próxima ferramenta AGORA."
+                            ).strip()
                         telemetry.record_tool(
                             str(fn_call.name),
                             bool(payload.get("ok")),
